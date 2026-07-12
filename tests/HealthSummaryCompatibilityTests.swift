@@ -99,6 +99,13 @@ struct HealthSummaryCompatibilityTests {
             heartRateVariabilitySDNN: nil,
             source: "healthkit"
         )
+        let encodedRecord = try JSONEncoder().encode(record)
+        let encodedObject = try JSONSerialization.jsonObject(with: encodedRecord) as? [String: Any]
+        require(encodedObject?["exerciseMinutesObserved"] == nil, "exercise provenance must stay off the wire")
+        require(encodedObject?["activeEnergyObserved"] == nil, "energy provenance must stay off the wire")
+        let decodedRecord = try JSONDecoder().decode(HealthSummary.self, from: encodedRecord)
+        require(decodedRecord == record, "direct HealthSummary must retain full equality through JSON")
+
         let response = HealthImportResponse(imported: 1, records: [record])
         let responseRoundTrip = try JSONDecoder().decode(
             HealthImportResponse.self,

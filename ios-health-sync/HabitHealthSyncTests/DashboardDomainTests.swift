@@ -3,9 +3,9 @@ import XCTest
 
 final class DashboardDomainTests: XCTestCase {
     func testHealthSummaryActivityProvenancePreservesTransportSchemaAndFixturePresence() throws {
-        let manual = health(date: "2026-07-10")
-        XCTAssertFalse(manual.exerciseMinutesObserved)
-        XCTAssertFalse(manual.activeEnergyObserved)
+        let sparseHelper = health(date: "2026-07-10")
+        XCTAssertFalse(sparseHelper.exerciseMinutesObserved)
+        XCTAssertFalse(sparseHelper.activeEnergyObserved)
 
         let explicitFixture = try JSONDecoder().decode(
             FixtureHealthSummary.self,
@@ -33,6 +33,17 @@ final class DashboardDomainTests: XCTestCase {
         XCTAssertEqual(decoded, explicitFixture)
         XCTAssertTrue(decoded.exerciseMinutesObserved)
         XCTAssertTrue(decoded.activeEnergyObserved)
+
+        let direct = directActivityHealth(
+            date: "2026-07-11",
+            exerciseMinutes: 0,
+            activeEnergy: 450
+        )
+        let directData = try JSONEncoder().encode(direct)
+        let directObject = try XCTUnwrap(JSONSerialization.jsonObject(with: directData) as? [String: Any])
+        XCTAssertNil(directObject["exerciseMinutesObserved"])
+        XCTAssertNil(directObject["activeEnergyObserved"])
+        XCTAssertEqual(try JSONDecoder().decode(HealthSummary.self, from: directData), direct)
     }
 
     func testPersonalDefaultsAreExplicitAndLocal() {
@@ -411,12 +422,16 @@ final class DashboardDomainTests: XCTestCase {
     func testObservedZeroActivityParticipatesInRecoveryAndTwentyEightPairs() throws {
         let target = "2026-07-30"
         let history = makeHealthHistory(targetDate: target, count: 28) { index, date in
-            health(date: date, exerciseMinutes: index, activeEnergy: index * 10)
+            directActivityHealth(
+                date: date,
+                exerciseMinutes: index + 1,
+                activeEnergy: (index + 1) * 10
+            )
         }
         XCTAssertTrue(history[0].exerciseMinutesObserved)
         XCTAssertTrue(history[0].activeEnergyObserved)
         let recovery = RecoveryCalculator.compute(
-            record: health(date: target, exerciseMinutes: 0, activeEnergy: 0),
+            record: directActivityHealth(date: target, exerciseMinutes: 0, activeEnergy: 0),
             history: history,
             sleepScore: 80
         )
@@ -432,13 +447,10 @@ final class DashboardDomainTests: XCTestCase {
         XCTAssertEqual(activity.points, 75)
 
         let records = makeHealthHistory(targetDate: "2026-07-31", count: 28) { index, date in
-            health(
+            directActivityHealth(
                 date: date,
-                sleepMinutes: 480,
                 exerciseMinutes: index,
-                sleepStart: "\(shiftDateKey(date, by: -1))T23:00:00+08:00",
-                sleepEnd: "\(date)T07:00:00+08:00",
-                longAwakenings: 0
+                activeEnergy: index * 10
             )
         }
         let pairs = try XCTUnwrap(HabitHealthAnalyzer.buildPairSets(
@@ -586,7 +598,9 @@ final class DashboardDomainTests: XCTestCase {
                 sleepSegments: nil,
                 steps: 0,
                 exerciseMinutes: 0,
+                exerciseMinutesObserved: false,
                 activeEnergy: 0,
+                activeEnergyObserved: false,
                 restingHeartRate: nil,
                 averageHeartRate: nil,
                 sleepingHeartRate: nil,
@@ -750,6 +764,37 @@ final class DashboardDomainTests: XCTestCase {
             .init(current: 1, best: 1)
         )
     }
+}
+
+private func directActivityHealth(
+    date: String,
+    exerciseMinutes: Int,
+    activeEnergy: Int
+) -> HealthSummary {
+    HealthSummary(
+        date: date,
+        sleepMinutes: 480,
+        mainSleepMinutes: 480,
+        napMinutes: 0,
+        inBedMinutes: 480,
+        awakeMinutes: 0,
+        coreSleepMinutes: 240,
+        deepSleepMinutes: 120,
+        remSleepMinutes: 120,
+        unspecifiedSleepMinutes: 0,
+        sleepStart: "\(shiftDateKey(date, by: -1))T23:00:00+08:00",
+        sleepEnd: "\(date)T07:00:00+08:00",
+        longAwakenings: 0,
+        sleepSegments: [],
+        steps: 6_000,
+        exerciseMinutes: exerciseMinutes,
+        activeEnergy: activeEnergy,
+        restingHeartRate: 62,
+        averageHeartRate: 72,
+        sleepingHeartRate: 55,
+        heartRateVariabilitySDNN: 48.5,
+        source: "unit-test"
+    )
 }
 
 private func assertOptionalDouble(
@@ -1042,7 +1087,8 @@ private extension HealthSummary {
             coreSleepMinutes: core, deepSleepMinutes: deep, remSleepMinutes: rem,
             unspecifiedSleepMinutes: 0, sleepStart: nil, sleepEnd: nil,
             longAwakenings: nil, sleepSegments: nil,
-            steps: 0, exerciseMinutes: 0, activeEnergy: 0,
+            steps: 0, exerciseMinutes: 0, exerciseMinutesObserved: false,
+            activeEnergy: 0, activeEnergyObserved: false,
             restingHeartRate: nil, averageHeartRate: nil,
             sleepingHeartRate: nil, heartRateVariabilitySDNN: nil,
             source: "unit-test"
@@ -1063,7 +1109,8 @@ private extension HealthSummary {
             sleepStart: sleepStart,
             sleepEnd: sleepEnd,
             longAwakenings: 0, sleepSegments: nil,
-            steps: 0, exerciseMinutes: 0, activeEnergy: 0,
+            steps: 0, exerciseMinutes: 0, exerciseMinutesObserved: false,
+            activeEnergy: 0, activeEnergyObserved: false,
             restingHeartRate: nil, averageHeartRate: nil,
             sleepingHeartRate: nil, heartRateVariabilitySDNN: nil,
             source: "unit-test"
@@ -1078,7 +1125,8 @@ private extension HealthSummary {
             coreSleepMinutes: nil, deepSleepMinutes: nil, remSleepMinutes: nil,
             unspecifiedSleepMinutes: nil, sleepStart: nil, sleepEnd: nil,
             longAwakenings: nil, sleepSegments: nil,
-            steps: 0, exerciseMinutes: 0, activeEnergy: 0,
+            steps: 0, exerciseMinutes: 0, exerciseMinutesObserved: false,
+            activeEnergy: 0, activeEnergyObserved: false,
             restingHeartRate: nil, averageHeartRate: nil,
             sleepingHeartRate: nil, heartRateVariabilitySDNN: nil,
             source: "unit-test"

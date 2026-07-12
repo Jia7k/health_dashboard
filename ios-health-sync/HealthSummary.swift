@@ -23,9 +23,9 @@ struct HealthSummary: Codable, Identifiable, Equatable, Sendable {
     let sleepSegments: [SleepSegment]?
     let steps: Int
     let exerciseMinutes: Int
-    var exerciseMinutesObserved: Bool = false
+    var exerciseMinutesObserved: Bool = true
     let activeEnergy: Int
-    var activeEnergyObserved: Bool = false
+    var activeEnergyObserved: Bool = true
     let restingHeartRate: Int?
     let averageHeartRate: Int?
     let sleepingHeartRate: Int?
