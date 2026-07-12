@@ -14,6 +14,9 @@
 		2B1010052C41000100000001 /* LocalWebAppClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B1010152C41000100000001 /* LocalWebAppClient.swift */; };
 		2B1010062C41000100000001 /* HealthKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2B1010162C41000100000001 /* HealthKit.framework */; };
 		2B1010072C41000100000001 /* SleepWindowAnalyzer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B10101A2C41000100000001 /* SleepWindowAnalyzer.swift */; };
+		2B1010082C41000100000001 /* DashboardDomain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B10101B2C41000100000001 /* DashboardDomain.swift */; };
+		2B1010092C41000100000001 /* DashboardDomainTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B10101C2C41000100000001 /* DashboardDomainTests.swift */; };
+		2B10100A2C41000100000001 /* DashboardSmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B10101D2C41000100000001 /* DashboardSmokeTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -27,6 +30,11 @@
 		2B1010182C41000100000001 /* HabitHealthSync.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = HabitHealthSync.entitlements; sourceTree = "<group>"; };
 		2B1010192C41000100000001 /* HabitHealthSync.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HabitHealthSync.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		2B10101A2C41000100000001 /* SleepWindowAnalyzer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleepWindowAnalyzer.swift; sourceTree = "<group>"; };
+		2B10101B2C41000100000001 /* DashboardDomain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardDomain.swift; sourceTree = "<group>"; };
+		2B10101C2C41000100000001 /* DashboardDomainTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HabitHealthSyncTests/DashboardDomainTests.swift; sourceTree = "<group>"; };
+		2B10101D2C41000100000001 /* DashboardSmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HabitHealthSyncUITests/DashboardSmokeTests.swift; sourceTree = "<group>"; };
+		2B10101E2C41000100000001 /* HabitHealthSyncTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HabitHealthSyncTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		2B10101F2C41000100000001 /* HabitHealthSyncUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HabitHealthSyncUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -35,6 +43,20 @@
 			buildActionMask = 2147483647;
 			files = (
 				2B1010062C41000100000001 /* HealthKit.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2B1010212C41000100000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2B1010222C41000100000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -58,11 +80,28 @@
 				2B1010132C41000100000001 /* HealthKitClient.swift */,
 				2B1010142C41000100000001 /* HealthSummary.swift */,
 				2B10101A2C41000100000001 /* SleepWindowAnalyzer.swift */,
+				2B10101B2C41000100000001 /* DashboardDomain.swift */,
 				2B1010152C41000100000001 /* LocalWebAppClient.swift */,
 				2B1010172C41000100000001 /* Info.plist */,
 				2B1010182C41000100000001 /* HabitHealthSync.entitlements */,
 			);
 			path = .;
+			sourceTree = "<group>";
+		};
+		2B1010432C41000100000001 /* HabitHealthSyncTests */ = {
+			isa = PBXGroup;
+			children = (
+				2B10101C2C41000100000001 /* DashboardDomainTests.swift */,
+			);
+			path = HabitHealthSyncTests;
+			sourceTree = "<group>";
+		};
+		2B1010442C41000100000001 /* HabitHealthSyncUITests */ = {
+			isa = PBXGroup;
+			children = (
+				2B10101D2C41000100000001 /* DashboardSmokeTests.swift */,
+			);
+			path = HabitHealthSyncUITests;
 			sourceTree = "<group>";
 		};
 		2B1010412C41000100000001 /* Frameworks */ = {
@@ -77,6 +116,8 @@
 			isa = PBXGroup;
 			children = (
 				2B1010192C41000100000001 /* HabitHealthSync.app */,
+				2B10101E2C41000100000001 /* HabitHealthSyncTests.xctest */,
+				2B10101F2C41000100000001 /* HabitHealthSyncUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -101,6 +142,42 @@
 			productReference = 2B1010192C41000100000001 /* HabitHealthSync.app */;
 			productType = "com.apple.product-type.application";
 		};
+		2B1010512C41000100000001 /* HabitHealthSyncTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 2B1010932C41000100000001 /* Build configuration list for PBXNativeTarget "HabitHealthSyncTests" */;
+			buildPhases = (
+				2B1010612C41000100000001 /* Sources */,
+				2B1010212C41000100000001 /* Frameworks */,
+				2B1010712C41000100000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				2B1010A22C41000100000001 /* PBXTargetDependency */,
+			);
+			name = HabitHealthSyncTests;
+			productName = HabitHealthSyncTests;
+			productReference = 2B10101E2C41000100000001 /* HabitHealthSyncTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		2B1010522C41000100000001 /* HabitHealthSyncUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 2B1010942C41000100000001 /* Build configuration list for PBXNativeTarget "HabitHealthSyncUITests" */;
+			buildPhases = (
+				2B1010622C41000100000001 /* Sources */,
+				2B1010222C41000100000001 /* Frameworks */,
+				2B1010722C41000100000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				2B1010A32C41000100000001 /* PBXTargetDependency */,
+			);
+			name = HabitHealthSyncUITests;
+			productName = HabitHealthSyncUITests;
+			productReference = 2B10101F2C41000100000001 /* HabitHealthSyncUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -113,6 +190,14 @@
 				TargetAttributes = {
 					2B1010502C41000100000001 = {
 						CreatedOnToolsVersion = 16.0;
+					};
+					2B1010512C41000100000001 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = 2B1010502C41000100000001;
+					};
+					2B1010522C41000100000001 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = 2B1010502C41000100000001;
 					};
 				};
 			};
@@ -130,12 +215,28 @@
 			projectRoot = "";
 			targets = (
 				2B1010502C41000100000001 /* HabitHealthSync */,
+				2B1010512C41000100000001 /* HabitHealthSyncTests */,
+				2B1010522C41000100000001 /* HabitHealthSyncUITests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		2B1010702C41000100000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2B1010712C41000100000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2B1010722C41000100000001 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -155,10 +256,57 @@
 				2B1010042C41000100000001 /* HealthSummary.swift in Sources */,
 				2B1010052C41000100000001 /* LocalWebAppClient.swift in Sources */,
 				2B1010072C41000100000001 /* SleepWindowAnalyzer.swift in Sources */,
+				2B1010082C41000100000001 /* DashboardDomain.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2B1010612C41000100000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2B1010092C41000100000001 /* DashboardDomainTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2B1010622C41000100000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2B10100A2C41000100000001 /* DashboardSmokeTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXContainerItemProxy section */
+		2B1010A02C41000100000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 2B1010802C41000100000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 2B1010502C41000100000001;
+			remoteInfo = HabitHealthSync;
+		};
+		2B1010A12C41000100000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 2B1010802C41000100000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 2B1010502C41000100000001;
+			remoteInfo = HabitHealthSync;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXTargetDependency section */
+		2B1010A22C41000100000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 2B1010502C41000100000001 /* HabitHealthSync */;
+			targetProxy = 2B1010A02C41000100000001 /* PBXContainerItemProxy */;
+		};
+		2B1010A32C41000100000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 2B1010502C41000100000001 /* HabitHealthSync */;
+			targetProxy = 2B1010A12C41000100000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		2B1010822C41000100000001 /* Debug */ = {
@@ -330,6 +478,56 @@
 			};
 			name = Release;
 		};
+		2B1010952C41000100000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.local.HabitHealthSyncTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HabitHealthSync.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HabitHealthSync";
+			};
+			name = Debug;
+		};
+		2B1010962C41000100000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.local.HabitHealthSyncTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HabitHealthSync.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HabitHealthSync";
+			};
+			name = Release;
+		};
+		2B1010972C41000100000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.local.HabitHealthSyncUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = HabitHealthSync;
+			};
+			name = Debug;
+		};
+		2B1010982C41000100000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.local.HabitHealthSyncUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = HabitHealthSync;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -347,6 +545,24 @@
 			buildConfigurations = (
 				2B1010912C41000100000001 /* Debug */,
 				2B1010922C41000100000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		2B1010932C41000100000001 /* Build configuration list for PBXNativeTarget "HabitHealthSyncTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				2B1010952C41000100000001 /* Debug */,
+				2B1010962C41000100000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		2B1010942C41000100000001 /* Build configuration list for PBXNativeTarget "HabitHealthSyncUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				2B1010972C41000100000001 /* Debug */,
+				2B1010982C41000100000001 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
