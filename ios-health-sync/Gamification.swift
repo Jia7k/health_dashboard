@@ -100,8 +100,9 @@ enum Gamification {
 
     private static func dateOrdinal(_ value: String) -> Int? {
         guard value.count == 10 else { return nil }
-        let pieces = value.split(separator: "-")
+        let pieces = value.split(separator: "-", omittingEmptySubsequences: false)
         guard pieces.count == 3,
+              pieces[0].count == 4, pieces[1].count == 2, pieces[2].count == 2,
               let year = Int(pieces[0]), let month = Int(pieces[1]), let day = Int(pieces[2]),
               let date = calendar.date(from: DateComponents(year: year, month: month, day: day)),
               calendar.dateComponents([.year, .month, .day], from: date)

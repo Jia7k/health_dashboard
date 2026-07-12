@@ -2,6 +2,7 @@ import Foundation
 
 struct SleepScoreResult: Codable, Equatable, Sendable {
     let score: Int?
+    let rawScore: Double?
     let coverage: Int
     let label: String?
     let confidence: SleepConfidence
@@ -219,7 +220,8 @@ enum SleepScoreCalculator {
         let rawScore: Double? = duration.nightlyPoints == nil || availableMaximum < 60
             ? nil
             : 100 * earned / availableMaximum
-        let score = rawScore.map { Int($0.rounded()) }
+        let preservedRawScore = rawScore.map(round10)
+        let score = preservedRawScore.map { Int($0.rounded()) }
         let validSleepDates = countValidSleepDates(record, history)
         let rawSegmentCoverage = resolvedSleepIntervals(record)?.segmentCoverage
         let confidence = sleepConfidence(
@@ -238,6 +240,7 @@ enum SleepScoreCalculator {
 
         return SleepScoreResult(
             score: score,
+            rawScore: preservedRawScore,
             coverage: Int(availableMaximum),
             label: rawScore.map(sleepScoreLabel),
             confidence: confidence,
@@ -304,7 +307,7 @@ enum SleepScoreCalculator {
         }
     }
 
-    private static func totalSleepMinutes(_ record: HealthSummary?) -> Double? {
+    fileprivate static func totalSleepMinutes(_ record: HealthSummary?) -> Double? {
         guard let record else { return nil }
         let total = finiteNonNegative(record.sleepMinutes)
         if let total, total > 0 { return total }
@@ -1096,7 +1099,7 @@ enum RecoveryCalculator {
         history: [HealthSummary],
         sleepScore: SleepScoreResult
     ) -> RecoveryResult {
-        compute(record: record, history: history, sleepScore: sleepScore.score.map(Double.init))
+        compute(record: record, history: history, sleepScore: sleepScore.rawScore)
     }
 
     static func compute(
@@ -1352,9 +1355,9 @@ enum RecoveryCalculator {
         case .sleepingHeartRate:
             return record.sleepingHeartRate.map(Double.init)
         case .exerciseMinutes:
-            return record.exerciseMinutes > 0 ? Double(record.exerciseMinutes) : nil
+            return record.exerciseMinutes >= 0 ? Double(record.exerciseMinutes) : nil
         case .activeEnergy:
-            return record.activeEnergy > 0 ? Double(record.activeEnergy) : nil
+            return record.activeEnergy >= 0 ? Double(record.activeEnergy) : nil
         }
     }
 
@@ -1496,18 +1499,20 @@ enum HabitHealthAnalyzer {
         }
         let exercisePairs = records.compactMap { record -> HabitHealthPair? in
             guard inRange(record.date) else { return nil }
-            let exercise = record.exerciseMinutes > 0 ? Double(record.exerciseMinutes) : nil
-            return pair(date: record.date, x: exercise, y: scoreByDate[record.date]?.score.map(Double.init))
+            let exercise = record.exerciseMinutes >= 0 ? Double(record.exerciseMinutes) : nil
+            return pair(date: record.date, x: exercise, y: scoreByDate[record.date]?.rawScore)
         }
         let bedtimePairs = entries.compactMap { entry -> HabitHealthPair? in
             guard inRange(entry.date) else { return nil }
             return pair(date: entry.date, x: completionScore(entry), y: consistency[entry.date])
         }
         return [
-            "prior-night-sleep-score-completion": sameDatePairs { _, score in score.score.map(Double.init) },
-            "sleep-duration-completion": sameDatePairs { record, _ in totalSleepMinutes(record) },
+            "prior-night-sleep-score-completion": sameDatePairs { _, score in score.rawScore },
+            "sleep-duration-completion": sameDatePairs { record, _ in
+                SleepScoreCalculator.totalSleepMinutes(record)
+            },
             "sleep-regularity-completion": sameDatePairs { record, score in
-                totalSleepMinutes(record) == nil ? nil : score.components.regularity.sri
+                SleepScoreCalculator.totalSleepMinutes(record) == nil ? nil : score.components.regularity.sri
             },
             "exercise-next-sleep-score": exercisePairs,
             "quest-completion-next-bedtime-consistency": bedtimePairs
@@ -1604,11 +1609,4 @@ enum HabitHealthAnalyzer {
         return Double(hour * 60 + minute)
     }
 
-    private static func totalSleepMinutes(_ record: HealthSummary) -> Double? {
-        if record.sleepMinutes > 0 { return Double(record.sleepMinutes) }
-        if let main = record.mainSleepMinutes, main > 0 {
-            return Double(main + max(record.napMinutes ?? 0, 0))
-        }
-        return nil
-    }
 }
