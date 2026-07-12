@@ -1,7 +1,233 @@
 import XCTest
+import SwiftData
 @testable import HabitHealthSync
 
 final class DashboardDomainTests: XCTestCase {
+    @MainActor
+    func testProfileDefaultsThenUpdatesSingleStoredProfile() throws {
+        let store = try SwiftDataAppStore.inMemory()
+        XCTAssertEqual(try store.loadProfile(), .default)
+
+        let first = AppProfile(
+            sleepTargetMinutes: 420,
+            dailyCalorieGoal: 500,
+            birthYear: 1900,
+            scheduleType: .regularDaytime,
+            heartContext: .personalBaselineOnly,
+            updatedAt: Date(timeIntervalSince1970: 1)
+        )
+        let updated = AppProfile(
+            sleepTargetMinutes: 540,
+            dailyCalorieGoal: 10_000,
+            birthYear: Calendar.current.component(.year, from: .now),
+            scheduleType: .regularDaytime,
+            heartContext: .personalBaselineOnly,
+            updatedAt: Date(timeIntervalSince1970: 2)
+        )
+
+        try store.saveProfile(first)
+        try store.saveProfile(updated)
+
+        XCTAssertEqual(try store.loadProfile(), updated)
+        XCTAssertEqual(try store.storedProfileCount(), 1)
+    }
+
+    @MainActor
+    func testProfileValidationRejectsValuesOutsideInclusiveBounds() throws {
+        let store = try SwiftDataAppStore.inMemory()
+        let currentYear = Calendar.current.component(.year, from: .now)
+
+        for profile in [
+            profile(sleepTargetMinutes: 419),
+            profile(sleepTargetMinutes: 541),
+            profile(dailyCalorieGoal: 499),
+            profile(dailyCalorieGoal: 10_001),
+            profile(birthYear: 1899),
+            profile(birthYear: currentYear + 1)
+        ] {
+            XCTAssertThrowsError(try store.saveProfile(profile))
+        }
+        XCTAssertEqual(try store.loadProfile(), .default)
+    }
+
+    @MainActor
+    func testHabitValidationTrimsNamesAndEnforcesBoundaries() throws {
+        let store = try SwiftDataAppStore.inMemory()
+        let now = Date(timeIntervalSince1970: 1)
+
+        try store.saveHabit(Habit(
+            id: String(repeating: "i", count: 128),
+            name: "  Walk  ",
+            category: String(repeating: "c", count: 128),
+            active: true,
+            createdAt: now,
+            archivedAt: nil
+        ))
+        XCTAssertEqual(try store.loadHabits().first?.name, "Walk")
+
+        let invalidHabits = [
+            Habit(id: "", name: "Walk", category: "Movement", active: true, createdAt: now, archivedAt: nil),
+            Habit(id: String(repeating: "i", count: 129), name: "Walk", category: "Movement", active: true, createdAt: now, archivedAt: nil),
+            Habit(id: "blank-name", name: " \n ", category: "Movement", active: true, createdAt: now, archivedAt: nil),
+            Habit(id: "long-name", name: String(repeating: "n", count: 257), category: "Movement", active: true, createdAt: now, archivedAt: nil),
+            Habit(id: "blank-category", name: "Walk", category: "", active: true, createdAt: now, archivedAt: nil),
+            Habit(id: "long-category", name: "Walk", category: String(repeating: "c", count: 129), active: true, createdAt: now, archivedAt: nil)
+        ]
+        for habit in invalidHabits {
+            XCTAssertThrowsError(try store.saveHabit(habit), habit.id)
+        }
+    }
+
+    @MainActor
+    func testHabitIDsUpsertAndHabitsSortByCreationThenID() throws {
+        let store = try SwiftDataAppStore.inMemory()
+        let earlier = Date(timeIntervalSince1970: 1)
+        let later = Date(timeIntervalSince1970: 2)
+
+        try store.saveHabit(Habit(id: "z", name: "Zed", category: "Growth", active: true, createdAt: later, archivedAt: nil))
+        try store.saveHabit(Habit(id: "b", name: "Bee", category: "Growth", active: true, createdAt: earlier, archivedAt: nil))
+        try store.saveHabit(Habit(id: "a", name: "Aye", category: "Growth", active: true, createdAt: earlier, archivedAt: nil))
+        try store.saveHabit(Habit(id: "z", name: "Updated", category: "Movement", active: true, createdAt: later, archivedAt: nil))
+
+        let habits = try store.loadHabits()
+        XCTAssertEqual(habits.map(\.id), ["a", "b", "z"])
+        XCTAssertEqual(habits.last?.name, "Updated")
+        XCTAssertEqual(habits.count, 3)
+    }
+
+    @MainActor
+    func testEntryValidationCanonicalizesIDsAndEnforcesBoundaries() throws {
+        let store = try SwiftDataAppStore.inMemory()
+        let thousandIDs = (0..<1_000).map { "habit-\($0)" }
+
+        try store.saveEntry(HabitEntry(
+            date: "2024-02-29",
+            completedHabitIDs: ["walk", "walk"],
+            activeHabitIDs: thousandIDs + [thousandIDs[0]]
+        ))
+        let stored = try XCTUnwrap(store.loadEntries().first)
+        XCTAssertEqual(stored.completedHabitIDs, ["walk"])
+        XCTAssertEqual(stored.activeHabitIDs.count, 1_000)
+
+        for entry in [
+            HabitEntry(date: "2026-7-013", completedHabitIDs: [], activeHabitIDs: []),
+            HabitEntry(date: "2026-02-29", completedHabitIDs: [], activeHabitIDs: []),
+            HabitEntry(date: "2026-07-13", completedHabitIDs: [""], activeHabitIDs: []),
+            HabitEntry(date: "2026-07-13", completedHabitIDs: [String(repeating: "i", count: 129)], activeHabitIDs: []),
+            HabitEntry(date: "2026-07-13", completedHabitIDs: (0...1_000).map { "completed-\($0)" }, activeHabitIDs: []),
+            HabitEntry(date: "2026-07-13", completedHabitIDs: [], activeHabitIDs: (0...1_000).map { "active-\($0)" })
+        ] {
+            XCTAssertThrowsError(try store.saveEntry(entry), entry.date)
+        }
+    }
+
+    @MainActor
+    func testEntryDatesUpsertAndSortAscending() throws {
+        let store = try SwiftDataAppStore.inMemory()
+        try store.saveEntry(HabitEntry(date: "2026-07-14", completedHabitIDs: [], activeHabitIDs: ["read"]))
+        try store.saveEntry(HabitEntry(date: "2026-07-13", completedHabitIDs: ["walk"], activeHabitIDs: ["walk"]))
+        try store.saveEntry(HabitEntry(date: "2026-07-14", completedHabitIDs: ["read"], activeHabitIDs: ["read"]))
+
+        let entries = try store.loadEntries()
+        XCTAssertEqual(entries.map(\.date), ["2026-07-13", "2026-07-14"])
+        XCTAssertEqual(entries.last?.completedHabitIDs, ["read"])
+        XCTAssertEqual(entries.count, 2)
+    }
+
+    @MainActor
+    func testCompletionSnapshotsActiveHabitIDsAndDeduplicatesUpdates() throws {
+        let store = try SwiftDataAppStore.inMemory()
+        let now = Date(timeIntervalSince1970: 1)
+        try store.saveHabit(Habit(id: "walk", name: "Walk", category: "Movement", active: true, createdAt: now, archivedAt: nil))
+        try store.saveHabit(Habit(id: "read", name: "Read", category: "Growth", active: true, createdAt: now, archivedAt: nil))
+
+        try store.setCompletion(habitID: "walk", date: "2026-07-13", completed: true)
+        try store.setCompletion(habitID: "walk", date: "2026-07-13", completed: true)
+
+        XCTAssertEqual(try store.loadEntries(), [
+            HabitEntry(date: "2026-07-13", completedHabitIDs: ["walk"], activeHabitIDs: ["read", "walk"])
+        ])
+    }
+
+    @MainActor
+    func testCompletionCanBeAddedAndRemovedForArchivedHistoricalHabit() throws {
+        let store = try SwiftDataAppStore.inMemory()
+        let createdAt = Date(timeIntervalSince1970: 1)
+        try store.saveHabit(Habit(id: "walk", name: "Walk", category: "Movement", active: true, createdAt: createdAt, archivedAt: nil))
+        try store.setCompletion(habitID: "walk", date: "2026-07-13", completed: false)
+
+        try store.saveHabit(Habit(
+            id: "walk",
+            name: "Walk",
+            category: "Movement",
+            active: false,
+            createdAt: createdAt,
+            archivedAt: Date(timeIntervalSince1970: 2)
+        ))
+        try store.setCompletion(habitID: "walk", date: "2026-07-13", completed: true)
+        try store.setCompletion(habitID: "walk", date: "2026-07-13", completed: false)
+
+        XCTAssertEqual(try store.loadEntries(), [
+            HabitEntry(date: "2026-07-13", completedHabitIDs: [], activeHabitIDs: ["walk"])
+        ])
+        XCTAssertThrowsError(try store.setCompletion(habitID: "walk", date: "2026-07-14", completed: true))
+        XCTAssertEqual(try store.loadEntries().count, 1)
+    }
+
+    @MainActor
+    func testLaterHabitChangesDoNotCorruptHistoricalActiveSnapshot() throws {
+        let store = try SwiftDataAppStore.inMemory()
+        let createdAt = Date(timeIntervalSince1970: 1)
+        try store.saveHabit(Habit(id: "walk", name: "Walk", category: "Movement", active: true, createdAt: createdAt, archivedAt: nil))
+        try store.setCompletion(habitID: "walk", date: "2026-07-13", completed: true)
+        try store.saveHabit(Habit(id: "read", name: "Read", category: "Growth", active: true, createdAt: createdAt, archivedAt: nil))
+        try store.setCompletion(habitID: "walk", date: "2026-07-13", completed: false)
+
+        XCTAssertEqual(try store.loadEntries().first?.activeHabitIDs, ["walk"])
+        XCTAssertThrowsError(try store.setCompletion(habitID: "read", date: "2026-07-13", completed: true))
+    }
+
+    @MainActor
+    func testInMemoryStoresAreIsolated() throws {
+        let first = try SwiftDataAppStore.inMemory()
+        let second = try SwiftDataAppStore.inMemory()
+        try first.saveHabit(Habit(id: "walk", name: "Walk", category: "Movement", active: true, createdAt: .now, archivedAt: nil))
+
+        XCTAssertEqual(try first.loadHabits().map(\.id), ["walk"])
+        XCTAssertTrue(try second.loadHabits().isEmpty)
+    }
+
+    @MainActor
+    func testContainerUsesVersionedLocalOnlyConfiguration() throws {
+        let container = try AppModelContainer.makeInMemory()
+        let configuration = try XCTUnwrap(container.configurations.first)
+
+        XCTAssertEqual(AppSchemaV1.versionIdentifier, Schema.Version(1, 0, 0))
+        XCTAssertEqual(AppMigrationPlan.schemas.count, 1)
+        XCTAssertEqual(AppModelContainer.storageMode, .localOnly)
+        XCTAssertTrue(configuration.isStoredInMemoryOnly)
+        XCTAssertNil(configuration.cloudKitContainerIdentifier)
+    }
+
+    func testProjectAndEntitlementsContainNoICloudOrCloudKitCapability() throws {
+        let bundle = Bundle(for: DashboardDomainTests.self)
+        let projectURL = try XCTUnwrap(bundle.url(forResource: "project", withExtension: "pbxproj"))
+        let entitlementURL = try XCTUnwrap(bundle.url(forResource: "HabitHealthSync", withExtension: "entitlements"))
+        let project = try String(contentsOf: projectURL, encoding: .utf8)
+        let entitlementData = try Data(contentsOf: entitlementURL)
+        let entitlements = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: entitlementData, format: nil) as? [String: Any]
+        )
+        let entitlementDescription = String(describing: entitlements)
+
+        for forbidden in ["icloud", "cloudkit", "ubiquity"] {
+            XCTAssertFalse(project.localizedCaseInsensitiveContains(forbidden))
+            XCTAssertFalse(entitlementDescription.localizedCaseInsensitiveContains(forbidden))
+        }
+        XCTAssertFalse(entitlements.keys.contains { $0.localizedCaseInsensitiveContains("icloud") })
+        XCTAssertFalse(entitlements.keys.contains { $0.localizedCaseInsensitiveContains("ubiquity") })
+    }
+
     func testHealthSummaryActivityProvenancePreservesTransportSchemaAndFixturePresence() throws {
         let sparseHelper = health(date: "2026-07-10")
         XCTAssertFalse(sparseHelper.exerciseMinutesObserved)
@@ -764,6 +990,21 @@ final class DashboardDomainTests: XCTestCase {
             .init(current: 1, best: 1)
         )
     }
+}
+
+private func profile(
+    sleepTargetMinutes: Int = 480,
+    dailyCalorieGoal: Int? = nil,
+    birthYear: Int = 2003
+) -> AppProfile {
+    AppProfile(
+        sleepTargetMinutes: sleepTargetMinutes,
+        dailyCalorieGoal: dailyCalorieGoal,
+        birthYear: birthYear,
+        scheduleType: .regularDaytime,
+        heartContext: .personalBaselineOnly,
+        updatedAt: Date(timeIntervalSince1970: 1)
+    )
 }
 
 private func directActivityHealth(

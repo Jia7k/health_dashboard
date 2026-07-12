@@ -21,6 +21,9 @@
 		3C3000022C43000300000001 /* HealthAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C3000042C43000300000001 /* HealthAnalysis.swift */; };
 		3C3000052C43000300000001 /* dashboard-parity.json in Resources */ = {isa = PBXBuildFile; fileRef = 3C3000062C43000300000001 /* dashboard-parity.json */; };
 		3C4000012C44000400000001 /* Gamification.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C4000022C44000400000001 /* Gamification.swift */; };
+		3C5000012C45000500000001 /* AppPersistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C5000022C45000500000001 /* AppPersistence.swift */; };
+		3C5000042C45000500000001 /* project.pbxproj in Resources */ = {isa = PBXBuildFile; fileRef = 3C5000032C45000500000001 /* project.pbxproj */; };
+		3C5000052C45000500000001 /* HabitHealthSync.entitlements in Resources */ = {isa = PBXBuildFile; fileRef = 2B1010182C41000100000001 /* HabitHealthSync.entitlements */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -43,6 +46,8 @@
 		3C3000042C43000300000001 /* HealthAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthAnalysis.swift; sourceTree = "<group>"; };
 		3C3000062C43000300000001 /* dashboard-parity.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "dashboard-parity.json"; path = "../tests/fixtures/dashboard-parity.json"; sourceTree = "<group>"; };
 		3C4000022C44000400000001 /* Gamification.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Gamification.swift; sourceTree = "<group>"; };
+		3C5000022C45000500000001 /* AppPersistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPersistence.swift; sourceTree = "<group>"; };
+		3C5000032C45000500000001 /* project.pbxproj */ = {isa = PBXFileReference; lastKnownFileType = text.pbx.project; path = HabitHealthSync.xcodeproj/project.pbxproj; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -94,6 +99,7 @@
 				3C3000032C43000300000001 /* Statistics.swift */,
 				3C3000042C43000300000001 /* HealthAnalysis.swift */,
 				3C4000022C44000400000001 /* Gamification.swift */,
+				3C5000022C45000500000001 /* AppPersistence.swift */,
 				3C3000062C43000300000001 /* dashboard-parity.json */,
 				2B1010152C41000100000001 /* LocalWebAppClient.swift */,
 				2B1010172C41000100000001 /* Info.plist */,
@@ -248,6 +254,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				3C3000052C43000300000001 /* dashboard-parity.json in Resources */,
+				3C5000042C45000500000001 /* project.pbxproj in Resources */,
+				3C5000052C45000500000001 /* HabitHealthSync.entitlements in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -275,6 +283,7 @@
 				3C3000012C43000300000001 /* Statistics.swift in Sources */,
 				3C3000022C43000300000001 /* HealthAnalysis.swift in Sources */,
 				3C4000012C44000400000001 /* Gamification.swift in Sources */,
+				3C5000012C45000500000001 /* AppPersistence.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
