@@ -1,0 +1,222 @@
+{
+  "schemaVersion": 1,
+  "statistics": [
+    {
+      "id": "complete-night",
+      "records": [
+        {
+          "date": "2026-07-11",
+          "sleepMinutes": 480,
+          "mainSleepMinutes": 480,
+          "napMinutes": 0,
+          "inBedMinutes": 500,
+          "awakeMinutes": 20,
+          "coreSleepMinutes": 240,
+          "deepSleepMinutes": 120,
+          "remSleepMinutes": 120,
+          "unspecifiedSleepMinutes": 0,
+          "sleepStart": "2026-07-11T08:00:00+08:00",
+          "sleepEnd": "2026-07-11T16:00:00+08:00",
+          "longAwakenings": 1,
+          "sleepSegments": null,
+          "source": "synthetic"
+        }
+      ],
+      "expected": [
+        {
+          "date": "2026-07-10",
+          "sleepMinutes": 480,
+          "mainSleepMinutes": 480,
+          "napMinutes": 0,
+          "sleepStart": "2026-07-11T08:00:00+08:00",
+          "sleepEnd": "2026-07-11T16:00:00+08:00",
+          "longAwakenings": 1
+        },
+        {
+          "date": "2026-07-11",
+          "sleepMinutes": null,
+          "mainSleepMinutes": null,
+          "napMinutes": null,
+          "sleepStart": null,
+          "sleepEnd": null,
+          "longAwakenings": null
+        }
+      ]
+    }
+  ],
+  "sleepScores": [
+    {
+      "id": "duration-only",
+      "record": { "date": "2026-07-14", "mainSleepMinutes": 420 },
+      "history": [],
+      "expected": {
+        "score": null,
+        "duration": {
+          "totalMinutes": 420,
+          "nightlyPoints": 20,
+          "rollingValidDays": 1,
+          "rollingPoints": null,
+          "points": 20
+        },
+        "confidence": { "score": 12.5, "label": "Low" }
+      }
+    },
+    {
+      "id": "missing-duration",
+      "record": { "date": "2026-07-14" },
+      "history": [],
+      "expected": {
+        "score": null,
+        "duration": {
+          "totalMinutes": null,
+          "nightlyPoints": null,
+          "rollingValidDays": 0,
+          "rollingPoints": null,
+          "points": null
+        },
+        "confidence": { "score": 0, "label": "Low" }
+      }
+    },
+    {
+      "id": "partial-continuity",
+      "record": {
+        "date": "2026-07-14",
+        "mainSleepMinutes": 420,
+        "sleepStart": "2026-07-13T23:00:00+08:00",
+        "sleepEnd": "2026-07-14T07:00:00+08:00",
+        "sleepSegments": [
+          {
+            "start": "2026-07-13T23:00:00+08:00",
+            "end": "2026-07-14T01:00:00+08:00",
+            "stage": "core"
+          }
+        ]
+      },
+      "history": [],
+      "expected": {
+        "score": null,
+        "continuity": {
+          "method": null,
+          "asleepMinutes": null,
+          "segmentCoverage": null,
+          "awakePoints": null
+        },
+        "rawSegmentCoverage": 0.25
+      }
+    },
+    {
+      "id": "regularity-midnight",
+      "record": {
+        "date": "2026-07-14",
+        "mainSleepMinutes": 480,
+        "sleepStart": "2026-07-13T23:01:00+08:00",
+        "sleepEnd": "2026-07-14T07:01:00+08:00",
+        "longAwakenings": 0,
+        "sleepSegments": []
+      },
+      "history": [
+        { "date": "2026-07-07", "mainSleepMinutes": 480, "sleepStart": "2026-07-06T23:00:00+08:00", "sleepEnd": "2026-07-07T07:00:00+08:00", "longAwakenings": 0, "sleepSegments": [] },
+        { "date": "2026-07-08", "mainSleepMinutes": 480, "sleepStart": "2026-07-07T23:00:00+08:00", "sleepEnd": "2026-07-08T07:00:00+08:00", "longAwakenings": 0, "sleepSegments": [] },
+        { "date": "2026-07-09", "mainSleepMinutes": 480, "sleepStart": "2026-07-08T23:00:00+08:00", "sleepEnd": "2026-07-09T07:00:00+08:00", "longAwakenings": 0, "sleepSegments": [] },
+        { "date": "2026-07-10", "mainSleepMinutes": 480, "sleepStart": "2026-07-09T23:00:00+08:00", "sleepEnd": "2026-07-10T07:00:00+08:00", "longAwakenings": 0, "sleepSegments": [] },
+        { "date": "2026-07-11", "mainSleepMinutes": 480, "sleepStart": "2026-07-10T23:00:00+08:00", "sleepEnd": "2026-07-11T07:00:00+08:00", "longAwakenings": 0, "sleepSegments": [] },
+        { "date": "2026-07-12", "mainSleepMinutes": 480, "sleepStart": "2026-07-11T23:00:00+08:00", "sleepEnd": "2026-07-12T07:00:00+08:00", "longAwakenings": 0, "sleepSegments": [] },
+        { "date": "2026-07-13", "mainSleepMinutes": 480, "sleepStart": "2026-07-12T23:00:00+08:00", "sleepEnd": "2026-07-13T07:00:00+08:00", "longAwakenings": 0, "sleepSegments": [] },
+        { "date": "2026-07-14", "mainSleepMinutes": 480, "sleepStart": "2026-07-13T23:01:00+08:00", "sleepEnd": "2026-07-14T07:01:00+08:00", "longAwakenings": 0, "sleepSegments": [] }
+      ],
+      "expected": {
+        "score": 99.9937996032,
+        "regularity": {
+          "sri": 99.98015873015873,
+          "validPairs": 7,
+          "points": 24.995039682539684
+        },
+        "regularityDriver": {
+          "message": "SRI 99.98 across 7 valid day pairs.",
+          "lostPoints": 0.0049603174603163325
+        }
+      }
+    }
+  ],
+  "recovery": [
+    {
+      "id": "calibrating-recovery",
+      "record": { "date": "2026-07-30" },
+      "history": [
+        { "date": "2026-07-03" }, { "date": "2026-07-04" }, { "date": "2026-07-05" },
+        { "date": "2026-07-06" }, { "date": "2026-07-07" }, { "date": "2026-07-08" },
+        { "date": "2026-07-09" }, { "date": "2026-07-10" }, { "date": "2026-07-11" },
+        { "date": "2026-07-12" }, { "date": "2026-07-13" }, { "date": "2026-07-14" },
+        { "date": "2026-07-15" }, { "date": "2026-07-16" }, { "date": "2026-07-17" },
+        { "date": "2026-07-18" }, { "date": "2026-07-19" }, { "date": "2026-07-20" },
+        { "date": "2026-07-21" }, { "date": "2026-07-22" }, { "date": "2026-07-23" },
+        { "date": "2026-07-24" }, { "date": "2026-07-25" }, { "date": "2026-07-26" },
+        { "date": "2026-07-27" }, { "date": "2026-07-28" }, { "date": "2026-07-29" }
+      ],
+      "sleepScore": { "score": 80 },
+      "expected": {
+        "status": "calibrating",
+        "daysCollected": 27,
+        "daysRequired": 28,
+        "score": null,
+        "availableWeight": 0,
+        "baselineMaturity": 0.9642857143,
+        "confidence": { "score": null, "label": null }
+      }
+    },
+    {
+      "id": "mature-recovery",
+      "record": { "date": "2026-07-30" },
+      "history": [
+        { "date": "2026-07-02" }, { "date": "2026-07-03" }, { "date": "2026-07-04" },
+        { "date": "2026-07-05" }, { "date": "2026-07-06" }, { "date": "2026-07-07" },
+        { "date": "2026-07-08" }, { "date": "2026-07-09" }, { "date": "2026-07-10" },
+        { "date": "2026-07-11" }, { "date": "2026-07-12" }, { "date": "2026-07-13" },
+        { "date": "2026-07-14" }, { "date": "2026-07-15" }, { "date": "2026-07-16" },
+        { "date": "2026-07-17" }, { "date": "2026-07-18" }, { "date": "2026-07-19" },
+        { "date": "2026-07-20" }, { "date": "2026-07-21" }, { "date": "2026-07-22" },
+        { "date": "2026-07-23" }, { "date": "2026-07-24" }, { "date": "2026-07-25" },
+        { "date": "2026-07-26" }, { "date": "2026-07-27" }, { "date": "2026-07-28" },
+        { "date": "2026-07-29" }
+      ],
+      "sleepScore": { "score": 80 },
+      "expected": {
+        "status": "ready",
+        "daysCollected": 28,
+        "daysRequired": 28,
+        "score": 80,
+        "availableWeight": 50,
+        "baselineMaturity": 1,
+        "confidence": { "score": 50, "label": "Low" }
+      }
+    }
+  ],
+  "gamification": [
+    {
+      "id": "full-board-xp",
+      "habits": [
+        { "id": "focus", "name": "focus", "category": "Synthetic", "active": true, "createdAt": "2026-07-01T00:00:00.000Z", "archivedAt": null },
+        { "id": "move", "name": "move", "category": "Synthetic", "active": true, "createdAt": "2026-07-01T00:00:00.000Z", "archivedAt": null }
+      ],
+      "entries": [
+        { "date": "2026-07-11", "completedHabitIds": ["focus", "move"], "activeHabitIds": ["focus", "move"] }
+      ],
+      "date": "2026-07-11",
+      "expectedProgress": { "totalXP": 75, "level": 1, "xpIntoLevel": 75, "xpToNextLevel": 1425, "rank": "Newcomer" }
+    },
+    {
+      "id": "archived-streak",
+      "habits": [
+        { "id": "journal", "name": "journal", "category": "Synthetic", "active": false, "createdAt": "2026-07-01T00:00:00.000Z", "archivedAt": "2026-07-12T00:00:00.000Z" }
+      ],
+      "entries": [
+        { "date": "2026-07-10", "completedHabitIds": ["journal"], "activeHabitIds": ["journal"] },
+        { "date": "2026-07-11", "completedHabitIds": ["journal"], "activeHabitIds": ["journal"] }
+      ],
+      "date": "2026-07-11",
+      "habitId": "journal",
+      "expectedProgress": { "totalXP": 100, "level": 1, "xpIntoLevel": 100, "xpToNextLevel": 1400, "rank": "Newcomer" },
+      "expectedStreak": { "current": 2, "best": 2 }
+    }
+  ]
+}

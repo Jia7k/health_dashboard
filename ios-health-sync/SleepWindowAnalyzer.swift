@@ -167,7 +167,7 @@ struct SleepRecordCandidate: Equatable, Sendable {
         self.targetDate = targetDate
         self.attributedDate = SleepRecordAttribution.attributedDate(
             targetDate: targetDate,
-            sleepEnd: sleep.sleepEnd,
+            sleepStart: sleep.sleepStart,
             calendar: calendar
         )
         self.sleep = sleep
@@ -175,8 +175,13 @@ struct SleepRecordCandidate: Equatable, Sendable {
 }
 
 enum SleepRecordAttribution {
-    static func attributedDate(targetDate: Date, sleepEnd: Date?, calendar: Calendar) -> Date {
-        calendar.startOfDay(for: sleepEnd ?? targetDate)
+    static func attributedDate(targetDate: Date, sleepStart: Date?, calendar: Calendar) -> Date {
+        guard let sleepStart else { return calendar.startOfDay(for: targetDate) }
+        let startOfDay = calendar.startOfDay(for: sleepStart)
+        let cutoff = calendar.date(bySettingHour: 8, minute: 0, second: 0, of: sleepStart)!
+        return sleepStart <= cutoff
+            ? calendar.date(byAdding: .day, value: -1, to: startOfDay)!
+            : startOfDay
     }
 
     static func collapse(

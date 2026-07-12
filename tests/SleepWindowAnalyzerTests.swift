@@ -354,17 +354,24 @@ private func summary(
     )
 }
 
-private func testLocalWakeDateAttributionAndDuplicatePreference() throws {
-    let cal = calendar("America/Los_Angeles")
-    let target = date(2026, 7, 11, 12, calendar: cal)
-    try expect(SleepRecordAttribution.attributedDate(targetDate: target, sleepEnd: date(2026, 7, 10, 17, 59, calendar: cal), calendar: cal) == date(2026, 7, 10, 0, calendar: cal), "a wake before the target window end uses its local date")
-    try expect(SleepRecordAttribution.attributedDate(targetDate: target, sleepEnd: date(2026, 7, 10, 23, calendar: cal), calendar: cal) == date(2026, 7, 10, 0, calendar: cal), "previous-day 23:00 uses the previous local date")
-    try expect(SleepRecordAttribution.attributedDate(targetDate: target, sleepEnd: date(2026, 7, 11, 0, calendar: cal), calendar: cal) == date(2026, 7, 11, 0, calendar: cal), "midnight uses the new local date")
-    try expect(SleepRecordAttribution.attributedDate(targetDate: target, sleepEnd: date(2026, 7, 11, 18, calendar: cal), calendar: cal) == date(2026, 7, 11, 0, calendar: cal), "18:00 remains on its local calendar date")
-    try expect(SleepRecordAttribution.attributedDate(targetDate: target, sleepEnd: nil, calendar: cal) == date(2026, 7, 11, 0, calendar: cal), "missing main sleep falls back to queried target date")
-
-    let springTarget = date(2026, 3, 8, 12, calendar: cal)
-    try expect(SleepRecordAttribution.attributedDate(targetDate: springTarget, sleepEnd: date(2026, 3, 8, 7, calendar: cal), calendar: cal) == date(2026, 3, 8, 0, calendar: cal), "DST wake attribution uses the supplied calendar")
+private func testSleepStartUsesInclusiveEightAMCutoff() throws {
+    let cal = calendar("Asia/Singapore")
+    let target = date(2026, 7, 11, 0, calendar: cal)
+    try expect(SleepRecordAttribution.attributedDate(
+        targetDate: target,
+        sleepStart: date(2026, 7, 11, 7, 59, 59, calendar: cal),
+        calendar: cal
+    ) == date(2026, 7, 10, 0, calendar: cal), "a sleep start before 08:00 belongs to the previous day")
+    try expect(SleepRecordAttribution.attributedDate(
+        targetDate: target,
+        sleepStart: date(2026, 7, 11, 8, 0, 0, calendar: cal),
+        calendar: cal
+    ) == date(2026, 7, 10, 0, calendar: cal), "the 08:00 cutoff is inclusive")
+    try expect(SleepRecordAttribution.attributedDate(
+        targetDate: target,
+        sleepStart: date(2026, 7, 11, 8, 0, 1, calendar: cal),
+        calendar: cal
+    ) == date(2026, 7, 11, 0, calendar: cal), "a sleep start after 08:00 belongs to its local date")
 
     let previousStart = date(2026, 7, 10, 20, calendar: cal)
     let previousEnd = date(2026, 7, 10, 23, calendar: cal)
@@ -418,7 +425,7 @@ private func testLocalWakeDateAttributionAndDuplicatePreference() throws {
         calendar: cal
     )
     let sortedUnique = SleepRecordAttribution.collapse([later, short, long], calendar: cal)
-    try expect(sortedUnique.map(\.attributedDate) == [date(2026, 7, 10, 0, calendar: cal), date(2026, 7, 12, 0, calendar: cal)], "collapsed candidates must return sorted unique local dates")
+    try expect(sortedUnique.map(\.attributedDate) == [date(2026, 7, 10, 0, calendar: cal), date(2026, 7, 11, 0, calendar: cal)], "collapsed candidates must return sorted unique local dates")
 
     let outsideStart = date(2026, 7, 9, 20, calendar: cal)
     let outsideEnd = date(2026, 7, 9, 23, calendar: cal)
@@ -439,7 +446,7 @@ private func testLocalWakeDateAttributionAndDuplicatePreference() throws {
         allowedDates: [date(2026, 7, 10, 0, calendar: cal), date(2026, 7, 11, 0, calendar: cal)],
         calendar: cal
     )
-    try expect(rangeBounded.map(\.attributedDate) == [date(2026, 7, 11, 0, calendar: cal)], "the oldest query window must not upload a sleep attributed before the requested date range")
+    try expect(rangeBounded.map(\.attributedDate) == [date(2026, 7, 10, 0, calendar: cal)], "the oldest query window must not upload a sleep attributed before the requested date range")
 }
 
 private func testFiniteMedianAndNoData() throws {
@@ -528,7 +535,7 @@ struct SleepWindowAnalyzerTests {
             try testSourceKeysSeparateProducersDeterministically()
             try testCappedTransportAllocationConservesMinutes()
             try testAwakeningAvailabilityRequiresEvidence()
-            try testLocalWakeDateAttributionAndDuplicatePreference()
+            try testSleepStartUsesInclusiveEightAMCutoff()
             try testFiniteMedianAndNoData()
             try testWindowClippingAndNoData()
             try testInBedUnionIsOptionalAndIncludesObservedBounds()
