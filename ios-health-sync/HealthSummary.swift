@@ -1,5 +1,10 @@
 import Foundation
 
+protocol HealthDataProviding: Sendable {
+    func requestAuthorization() async throws
+    func summariesForRecentDays(_ count: Int) async throws -> [HealthSummary]
+}
+
 struct SleepSegment: Codable, Equatable, Sendable {
     let start: String
     let end: String

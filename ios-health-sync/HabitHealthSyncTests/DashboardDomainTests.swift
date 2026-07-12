@@ -1150,6 +1150,539 @@ final class DashboardDomainTests: XCTestCase {
             .init(current: 1, best: 1)
         )
     }
+
+    func testDashboardComposerSelectsExactDateAndUsesOrderedFullHistory() {
+        let selected = health(date: "2026-07-12", sleepMinutes: 450, restingHeartRate: 61)
+        let later = health(date: "2026-07-13", sleepMinutes: 480, restingHeartRate: 60)
+        let earlier = health(date: "2026-07-11", sleepMinutes: 420, restingHeartRate: 62)
+        let habit = Habit(
+            id: "walk",
+            name: "Walk",
+            category: "Movement",
+            active: true,
+            createdAt: .distantPast,
+            archivedAt: nil
+        )
+        let entries = [
+            HabitEntry(date: "2026-07-12", completedHabitIDs: ["walk"], activeHabitIDs: ["walk"]),
+            HabitEntry(date: "2026-07-13", completedHabitIDs: ["walk"], activeHabitIDs: ["walk"])
+        ]
+
+        let snapshot = DashboardComposer.compose(
+            selectedDate: selected.date,
+            health: [later, selected, earlier],
+            profile: profile(sleepTargetMinutes: 450),
+            habits: [habit],
+            entries: entries
+        )
+        let ordered = [earlier, selected, later]
+        let expectedSleep = SleepScoreCalculator.compute(
+            record: selected,
+            history: ordered,
+            sleepTargetMinutes: 450
+        )
+
+        XCTAssertEqual(snapshot.selectedDate, selected.date)
+        XCTAssertEqual(snapshot.health, selected)
+        XCTAssertEqual(snapshot.sleep, expectedSleep)
+        XCTAssertEqual(
+            snapshot.recovery,
+            RecoveryCalculator.compute(record: selected, history: ordered, sleepScore: expectedSleep)
+        )
+        XCTAssertEqual(snapshot.progress.totalXP, 50)
+    }
+
+    func testDashboardComposerKeepsSelectedDateWhenRecordsAreEmptyOrDateIsMissing() {
+        for records in [[], [health(date: "2026-07-12", sleepMinutes: 480)]] {
+            let snapshot = DashboardComposer.compose(
+                selectedDate: "2026-07-13",
+                health: records,
+                profile: .default,
+                habits: [],
+                entries: []
+            )
+
+            XCTAssertEqual(snapshot.selectedDate, "2026-07-13")
+            XCTAssertNil(snapshot.health)
+            XCTAssertNil(snapshot.sleep.score)
+            XCTAssertNil(snapshot.recovery)
+            XCTAssertEqual(snapshot.progress, Gamification.progress(totalXP: 0))
+        }
+    }
+
+    func testMemoryDashboardCacheRoundTripsOnlyDerivedSnapshotAndTimestamp() async throws {
+        let record = DashboardCacheRecord(
+            snapshot: dashboardSnapshot(date: "2026-07-13"),
+            lastSuccessfulAt: Date(timeIntervalSince1970: 123)
+        )
+        let cache = MemoryDashboardCache(initial: record)
+
+        let loaded = await cache.load()
+        XCTAssertEqual(loaded, record)
+        let replacement = DashboardCacheRecord(
+            snapshot: dashboardSnapshot(date: "2026-07-14"),
+            lastSuccessfulAt: Date(timeIntervalSince1970: 456)
+        )
+        try await cache.save(replacement)
+        let reloaded = await cache.load()
+        XCTAssertEqual(reloaded, replacement)
+    }
+
+    func testPersistentDashboardCacheRejectsMalformedAndUnsupportedVersions() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("dashboard-cache.json")
+        let cache = FileDashboardCache(url: url)
+        let record = DashboardCacheRecord(
+            snapshot: dashboardSnapshot(date: "2026-07-13"),
+            lastSuccessfulAt: Date(timeIntervalSince1970: 123)
+        )
+
+        try await cache.save(record)
+        let loaded = await cache.load()
+        XCTAssertEqual(loaded, record)
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        )
+        XCTAssertEqual(Set(object.keys), ["schemaVersion", "snapshot", "lastSuccessfulAt"])
+        XCTAssertNil(object["healthHistory"])
+        XCTAssertNil(object["profile"])
+        XCTAssertNil(object["habits"])
+        XCTAssertNil(object["entries"])
+
+        var unsupported = object
+        unsupported["schemaVersion"] = 2
+        try JSONSerialization.data(withJSONObject: unsupported).write(to: url, options: .atomic)
+        let unsupportedRecord = await cache.load()
+        XCTAssertNil(unsupportedRecord)
+
+        try Data("not-json".utf8).write(to: url, options: .atomic)
+        let malformedRecord = await cache.load()
+        XCTAssertNil(malformedRecord)
+    }
+
+    func testPersistentDashboardCachePreservesMissingActivityProvenance() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = FileDashboardCache(url: directory.appendingPathComponent("dashboard-cache.json"))
+        let sparse = health(date: "2026-07-13", sleepMinutes: 480)
+        XCTAssertFalse(sparse.exerciseMinutesObserved)
+        XCTAssertFalse(sparse.activeEnergyObserved)
+        let record = DashboardCacheRecord(
+            snapshot: DashboardComposer.compose(
+                selectedDate: sparse.date,
+                health: [sparse],
+                profile: .default,
+                habits: [],
+                entries: []
+            ),
+            lastSuccessfulAt: Date(timeIntervalSince1970: 123)
+        )
+
+        try await cache.save(record)
+        let cachedRecord = await cache.load()
+        let loaded = try XCTUnwrap(cachedRecord)
+
+        XCTAssertEqual(loaded, record)
+        XCTAssertFalse(try XCTUnwrap(loaded.snapshot.health).exerciseMinutesObserved)
+        XCTAssertFalse(try XCTUnwrap(loaded.snapshot.health).activeEnergyObserved)
+    }
+
+    @MainActor
+    func testRefreshPublishesCachedDashboardBeforeHealthRequestCompletesAndRequests120Days() async throws {
+        let health = ControlledHealthRepository()
+        let cachedAt = Date(timeIntervalSince1970: 100)
+        let cached = dashboardSnapshot(date: "2026-07-12")
+        let coordinator = AppCoordinator(
+            health: health,
+            store: try SwiftDataAppStore.inMemory(),
+            cache: MemoryDashboardCache(initial: .init(snapshot: cached, lastSuccessfulAt: cachedAt)),
+            launchArguments: [],
+            now: { Date(timeIntervalSince1970: 200) },
+            selectedDate: { "2026-07-13" }
+        )
+
+        let refresh = Task { await coordinator.refresh() }
+        await health.waitUntilRequested(dayCount: 120, occurrence: 1)
+
+        XCTAssertEqual(coordinator.snapshot, cached)
+        XCTAssertEqual(coordinator.freshness, .cached)
+        let requestedDayCounts = await health.requestedDayCounts
+        XCTAssertEqual(requestedDayCounts, [120])
+        await health.resumeRequest(occurrence: 1, with: .success([]))
+        await refresh.value
+    }
+
+    @MainActor
+    func testOverlappingRefreshesCoalesceIntoOneAuthorizationAndRequest() async throws {
+        let health = ControlledHealthRepository()
+        let coordinator = AppCoordinator(
+            health: health,
+            store: try SwiftDataAppStore.inMemory(),
+            cache: MemoryDashboardCache(),
+            launchArguments: [],
+            selectedDate: { "2026-07-13" }
+        )
+
+        let first = Task { await coordinator.refresh() }
+        await health.waitUntilRequested(dayCount: 120, occurrence: 1)
+        let second = Task { await coordinator.refresh() }
+        await Task.yield()
+
+        let authorizationRequestCount = await health.authorizationRequestCount
+        let requestedDayCounts = await health.requestedDayCounts
+        XCTAssertEqual(authorizationRequestCount, 1)
+        XCTAssertEqual(requestedDayCounts, [120])
+        await health.resumeRequest(occurrence: 1, with: .success([]))
+        await first.value
+        await second.value
+    }
+
+    @MainActor
+    func testCancelledRefreshCleansUpAndAllowsLaterRetry() async throws {
+        let health = ControlledHealthRepository()
+        let coordinator = AppCoordinator(
+            health: health,
+            store: try SwiftDataAppStore.inMemory(),
+            cache: MemoryDashboardCache(),
+            launchArguments: [],
+            selectedDate: { "2026-07-13" }
+        )
+
+        let first = Task { await coordinator.refresh() }
+        await health.waitUntilRequested(dayCount: 120, occurrence: 1)
+        first.cancel()
+        await first.value
+
+        let retry = Task { await coordinator.refresh() }
+        await health.waitUntilRequested(dayCount: 120, occurrence: 2)
+        await health.resumeRequest(occurrence: 2, with: .success([]))
+        await retry.value
+
+        let requestedDayCounts = await health.requestedDayCounts
+        XCTAssertEqual(requestedDayCounts, [120, 120])
+        guard case .fresh = coordinator.freshness else {
+            return XCTFail("Expected a fresh snapshot after retry")
+        }
+        XCTAssertNil(coordinator.errorMessage)
+    }
+
+    @MainActor
+    func testAuthorizationFailureLeavesCacheVisibleAndRecordsFailedTimestamp() async throws {
+        let cachedAt = Date(timeIntervalSince1970: 100)
+        let cached = dashboardSnapshot(date: "2026-07-12")
+        let health = ControlledHealthRepository(authorizationError: TestDashboardError.authorization)
+        let coordinator = AppCoordinator(
+            health: health,
+            store: try SwiftDataAppStore.inMemory(),
+            cache: MemoryDashboardCache(initial: .init(snapshot: cached, lastSuccessfulAt: cachedAt)),
+            launchArguments: [],
+            selectedDate: { "2026-07-13" }
+        )
+
+        await coordinator.refresh()
+
+        XCTAssertEqual(coordinator.snapshot, cached)
+        XCTAssertEqual(coordinator.freshness, .failed(lastSuccessfulAt: cachedAt))
+        XCTAssertEqual(coordinator.errorMessage, TestDashboardError.authorization.localizedDescription)
+        let requestedDayCounts = await health.requestedDayCounts
+        XCTAssertTrue(requestedDayCounts.isEmpty)
+    }
+
+    @MainActor
+    func testRequestFailureKeepsPriorSnapshotThenSuccessClearsErrorAndUpdatesTimestamps() async throws {
+        let secondNow = Date(timeIntervalSince1970: 300)
+        let clock = TestClock([secondNow])
+        let health = ControlledHealthRepository()
+        let cached = dashboardSnapshot(date: "2026-07-12")
+        let cache = MemoryDashboardCache(initial: .init(
+            snapshot: cached,
+            lastSuccessfulAt: Date(timeIntervalSince1970: 100)
+        ))
+        let coordinator = AppCoordinator(
+            health: health,
+            store: try SwiftDataAppStore.inMemory(),
+            cache: cache,
+            launchArguments: [],
+            now: { clock.next() },
+            selectedDate: { "2026-07-13" }
+        )
+
+        let failed = Task { await coordinator.refresh() }
+        await health.waitUntilRequested(dayCount: 120, occurrence: 1)
+        await health.resumeRequest(occurrence: 1, with: .failure(TestDashboardError.request))
+        await failed.value
+        XCTAssertEqual(coordinator.snapshot, cached)
+        XCTAssertEqual(coordinator.freshness, .failed(lastSuccessfulAt: Date(timeIntervalSince1970: 100)))
+        XCTAssertNotNil(coordinator.errorMessage)
+
+        let succeeded = Task { await coordinator.refresh() }
+        await health.waitUntilRequested(dayCount: 120, occurrence: 2)
+        await health.resumeRequest(occurrence: 2, with: .success([
+            healthSummary(date: "2026-07-13", sleepMinutes: 480)
+        ]))
+        await succeeded.value
+
+        XCTAssertEqual(coordinator.snapshot?.selectedDate, "2026-07-13")
+        XCTAssertEqual(coordinator.snapshot?.health?.date, "2026-07-13")
+        XCTAssertEqual(coordinator.freshness, .fresh(secondNow))
+        XCTAssertNil(coordinator.errorMessage)
+        let cachedRecord = await cache.load()
+        XCTAssertEqual(cachedRecord?.lastSuccessfulAt, secondNow)
+    }
+
+    @MainActor
+    func testEmptyHealthRecordsStillPublishFreshSelectedDateSnapshot() async throws {
+        let health = ControlledHealthRepository()
+        let now = Date(timeIntervalSince1970: 200)
+        let coordinator = AppCoordinator(
+            health: health,
+            store: try SwiftDataAppStore.inMemory(),
+            cache: MemoryDashboardCache(),
+            launchArguments: [],
+            now: { now },
+            selectedDate: { "2026-07-13" }
+        )
+
+        let refresh = Task { await coordinator.refresh() }
+        await health.waitUntilRequested(dayCount: 120, occurrence: 1)
+        await health.resumeRequest(occurrence: 1, with: .success([]))
+        await refresh.value
+
+        XCTAssertEqual(coordinator.snapshot?.selectedDate, "2026-07-13")
+        XCTAssertNil(coordinator.snapshot?.health)
+        XCTAssertEqual(coordinator.freshness, .fresh(now))
+    }
+
+    @MainActor
+    func testFixtureLaunchArgumentNeverTouchesLiveHealthKitProvider() async throws {
+        let live = ControlledHealthRepository(authorizationError: TestDashboardError.authorization)
+        let coordinator = AppCoordinator(
+            health: live,
+            store: try SwiftDataAppStore.inMemory(),
+            cache: MemoryDashboardCache(),
+            launchArguments: ["-FixtureDashboard"]
+        )
+
+        await coordinator.refresh()
+
+        let authorizationRequestCount = await live.authorizationRequestCount
+        let requestedDayCounts = await live.requestedDayCounts
+        XCTAssertEqual(authorizationRequestCount, 0)
+        XCTAssertTrue(requestedDayCounts.isEmpty)
+        XCTAssertEqual(coordinator.snapshot?.selectedDate, FixtureHealthRepository.selectedDate)
+        XCTAssertEqual(coordinator.snapshot?.health?.source, "fixture")
+        XCTAssertNotNil(coordinator.snapshot?.health)
+    }
+
+    @MainActor
+    func testStoreLoadFailureDoesNotRequestHealthOrReplacePriorSnapshot() async {
+        let live = ControlledHealthRepository()
+        let cached = dashboardSnapshot(date: "2026-07-12")
+        let coordinator = AppCoordinator(
+            health: live,
+            store: ThrowingAppStore(),
+            cache: MemoryDashboardCache(initial: .init(
+                snapshot: cached,
+                lastSuccessfulAt: Date(timeIntervalSince1970: 100)
+            )),
+            launchArguments: []
+        )
+
+        await coordinator.refresh()
+
+        XCTAssertEqual(coordinator.snapshot, cached)
+        XCTAssertEqual(coordinator.freshness, .failed(lastSuccessfulAt: Date(timeIntervalSince1970: 100)))
+        let authorizationRequestCount = await live.authorizationRequestCount
+        let requestedDayCounts = await live.requestedDayCounts
+        XCTAssertEqual(authorizationRequestCount, 0)
+        XCTAssertTrue(requestedDayCounts.isEmpty)
+    }
+
+    @MainActor
+    func testCancelledNoncooperativeRequestCannotOverwriteLaterRefresh() async throws {
+        let health = ControlledHealthRepository(honorsCancellation: false)
+        let coordinator = AppCoordinator(
+            health: health,
+            store: try SwiftDataAppStore.inMemory(),
+            cache: MemoryDashboardCache(),
+            launchArguments: [],
+            selectedDate: { "2026-07-13" }
+        )
+
+        let stale = Task { await coordinator.refresh() }
+        await health.waitUntilRequested(dayCount: 120, occurrence: 1)
+        coordinator.cancelRefresh()
+
+        let current = Task { await coordinator.refresh() }
+        await health.waitUntilRequested(dayCount: 120, occurrence: 2)
+        await health.resumeRequest(occurrence: 2, with: .success([
+            healthSummary(date: "2026-07-13", sleepMinutes: 480, source: "new")
+        ]))
+        await current.value
+        await health.resumeRequest(occurrence: 1, with: .success([
+            healthSummary(date: "2026-07-13", sleepMinutes: 420, source: "old")
+        ]))
+        await stale.value
+
+        XCTAssertEqual(coordinator.snapshot?.health?.source, "new")
+        XCTAssertEqual(coordinator.snapshot?.health?.sleepMinutes, 480)
+        XCTAssertNil(coordinator.errorMessage)
+    }
+
+    func testHealthProvidersAreSendable() {
+        assertSendable(HealthKitClient.self)
+        assertSendable(FixtureHealthRepository.self)
+        assertSendable(ControlledHealthRepository.self)
+    }
+}
+
+private actor ControlledHealthRepository: HealthDataProviding {
+    private struct PendingRequest {
+        let id: UUID
+        let continuation: CheckedContinuation<[HealthSummary], Error>
+    }
+
+    private let authorizationError: Error?
+    private let honorsCancellation: Bool
+    private(set) var authorizationRequestCount = 0
+    private(set) var requestedDayCounts: [Int] = []
+    private var pending: [Int: PendingRequest] = [:]
+    private var requestWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+
+    init(authorizationError: Error? = nil, honorsCancellation: Bool = true) {
+        self.authorizationError = authorizationError
+        self.honorsCancellation = honorsCancellation
+    }
+
+    func requestAuthorization() async throws {
+        authorizationRequestCount += 1
+        if let authorizationError { throw authorizationError }
+    }
+
+    func summariesForRecentDays(_ count: Int) async throws -> [HealthSummary] {
+        try Task.checkCancellation()
+        let occurrence = requestedDayCounts.count + 1
+        requestedDayCounts.append(count)
+        requestWaiters.removeValue(forKey: occurrence)?.forEach { $0.resume() }
+        let id = UUID()
+        return try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { continuation in
+                pending[occurrence] = PendingRequest(id: id, continuation: continuation)
+            }
+        }, onCancel: {
+            Task { await self.cancelRequest(occurrence: occurrence, id: id) }
+        })
+    }
+
+    func waitUntilRequested(dayCount: Int, occurrence: Int) async {
+        if requestedDayCounts.count >= occurrence {
+            precondition(requestedDayCounts[occurrence - 1] == dayCount)
+            return
+        }
+        await withCheckedContinuation { continuation in
+            requestWaiters[occurrence, default: []].append(continuation)
+        }
+        precondition(requestedDayCounts[occurrence - 1] == dayCount)
+    }
+
+    func resumeRequest(occurrence: Int, with result: Result<[HealthSummary], Error>) {
+        guard let request = pending.removeValue(forKey: occurrence) else { return }
+        request.continuation.resume(with: result)
+    }
+
+    private func cancelRequest(occurrence: Int, id: UUID) {
+        guard honorsCancellation, let request = pending[occurrence], request.id == id else { return }
+        pending.removeValue(forKey: occurrence)
+        request.continuation.resume(throwing: CancellationError())
+    }
+}
+
+@MainActor
+private final class ThrowingAppStore: AppStoring {
+    func loadProfile() throws -> AppProfile { throw TestDashboardError.store }
+    func saveProfile(_ profile: AppProfile) throws {}
+    func loadHabits() throws -> [Habit] { throw TestDashboardError.store }
+    func saveHabit(_ habit: Habit) throws {}
+    func loadEntries() throws -> [HabitEntry] { throw TestDashboardError.store }
+    func saveEntry(_ entry: HabitEntry) throws {}
+    func setCompletion(habitID: String, date: String, completed: Bool) throws {}
+}
+
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [Date]
+
+    init(_ values: [Date]) {
+        self.values = values
+    }
+
+    func next() -> Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return values.isEmpty ? .distantFuture : values.removeFirst()
+    }
+}
+
+private enum TestDashboardError: LocalizedError {
+    case authorization
+    case request
+    case store
+
+    var errorDescription: String? {
+        switch self {
+        case .authorization: return "Authorization failed."
+        case .request: return "Request failed."
+        case .store: return "Store failed."
+        }
+    }
+}
+
+private func assertSendable<T: Sendable>(_ type: T.Type) {}
+
+private func dashboardSnapshot(date: String) -> DashboardSnapshot {
+    DashboardComposer.compose(
+        selectedDate: date,
+        health: [healthSummary(date: date, sleepMinutes: 480)],
+        profile: .default,
+        habits: [],
+        entries: []
+    )
+}
+
+private func healthSummary(
+    date: String,
+    sleepMinutes: Int,
+    source: String = "unit-test"
+) -> HealthSummary {
+    HealthSummary(
+        date: date,
+        sleepMinutes: sleepMinutes,
+        mainSleepMinutes: sleepMinutes,
+        napMinutes: 0,
+        inBedMinutes: sleepMinutes,
+        awakeMinutes: 0,
+        coreSleepMinutes: nil,
+        deepSleepMinutes: nil,
+        remSleepMinutes: nil,
+        unspecifiedSleepMinutes: nil,
+        sleepStart: "\(shiftDateKey(date, by: -1))T23:00:00+08:00",
+        sleepEnd: "\(date)T07:00:00+08:00",
+        longAwakenings: 0,
+        sleepSegments: nil,
+        steps: 6_000,
+        exerciseMinutes: 30,
+        activeEnergy: 400,
+        restingHeartRate: 60,
+        averageHeartRate: 70,
+        sleepingHeartRate: 54,
+        heartRateVariabilitySDNN: 48,
+        source: source
+    )
 }
 
 private func profile(

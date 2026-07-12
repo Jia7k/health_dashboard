@@ -438,6 +438,8 @@ final class HealthKitClient: @unchecked Sendable {
     }
 }
 
+extension HealthKitClient: HealthDataProviding {}
+
 private final class HealthQueryState<Value: Sendable>: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private let store: HKHealthStore
