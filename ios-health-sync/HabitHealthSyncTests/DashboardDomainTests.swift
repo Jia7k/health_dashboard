@@ -2,6 +2,39 @@ import XCTest
 @testable import HabitHealthSync
 
 final class DashboardDomainTests: XCTestCase {
+    func testHealthSummaryActivityProvenancePreservesTransportSchemaAndFixturePresence() throws {
+        let manual = health(date: "2026-07-10")
+        XCTAssertFalse(manual.exerciseMinutesObserved)
+        XCTAssertFalse(manual.activeEnergyObserved)
+
+        let explicitFixture = try JSONDecoder().decode(
+            FixtureHealthSummary.self,
+            from: Data(#"{"date":"2026-07-10","exerciseMinutes":0,"activeEnergy":0}"#.utf8)
+        ).healthSummary
+        XCTAssertTrue(explicitFixture.exerciseMinutesObserved)
+        XCTAssertTrue(explicitFixture.activeEnergyObserved)
+
+        let omittedFixture = try JSONDecoder().decode(
+            FixtureHealthSummary.self,
+            from: Data(#"{"date":"2026-07-10"}"#.utf8)
+        ).healthSummary
+        XCTAssertFalse(omittedFixture.exerciseMinutesObserved)
+        XCTAssertFalse(omittedFixture.activeEnergyObserved)
+
+        let encoded = try JSONEncoder().encode(explicitFixture)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), [
+            "date", "sleepMinutes", "steps", "exerciseMinutes", "activeEnergy", "source"
+        ])
+        XCTAssertNil(object["exerciseMinutesObserved"])
+        XCTAssertNil(object["activeEnergyObserved"])
+
+        let decoded = try JSONDecoder().decode(HealthSummary.self, from: encoded)
+        XCTAssertEqual(decoded, explicitFixture)
+        XCTAssertTrue(decoded.exerciseMinutesObserved)
+        XCTAssertTrue(decoded.activeEnergyObserved)
+    }
+
     func testPersonalDefaultsAreExplicitAndLocal() {
         XCTAssertEqual(AppProfile.default.birthYear, 2003)
         XCTAssertEqual(AppProfile.default.scheduleType, .regularDaytime)
@@ -298,7 +331,12 @@ final class DashboardDomainTests: XCTestCase {
             )
         }
         history.append(health(date: "2024-02-01"))
-        let record = health(date: target, restingHeartRate: 63)
+        let record = health(
+            date: target,
+            exerciseMinutes: 0,
+            activeEnergy: 0,
+            restingHeartRate: 63
+        )
 
         XCTAssertEqual(
             RecoveryCalculator.compute(record: record, history: history, sleepScore: 80).status,
@@ -315,6 +353,33 @@ final class DashboardDomainTests: XCTestCase {
         XCTAssertEqual(ready.disclaimer, "Recovery Context is a wellness estimate, not a medical assessment.")
     }
 
+    func testRecoveryCalibrationRejectsNoncanonicalDatesAndAcceptsCanonicalLeapDays() {
+        let target = "2024-03-01"
+        var history = makeHealthHistory(targetDate: target, count: 27) { _, date in
+            health(date: date)
+        }
+        XCTAssertEqual(history.first?.date, "2024-02-03")
+        XCTAssertEqual(history.last?.date, "2024-02-29")
+
+        history.append(health(date: "2024-2-002"))
+        let malformed = RecoveryCalculator.compute(
+            record: health(date: target),
+            history: history,
+            sleepScore: 80
+        )
+        XCTAssertEqual(malformed.status, .calibrating)
+        XCTAssertEqual(malformed.daysCollected, 27)
+
+        history.append(health(date: "2024-02-02"))
+        let canonical = RecoveryCalculator.compute(
+            record: health(date: target),
+            history: history,
+            sleepScore: 80
+        )
+        XCTAssertEqual(canonical.status, .ready)
+        XCTAssertEqual(canonical.daysCollected, 28)
+    }
+
     func testRecoveryUsesPreviousDayActivityValuesIncludingObservedZero() throws {
         let target = "2026-07-30"
         let history = makeHealthHistory(targetDate: target, count: 28) { index, date in
@@ -329,6 +394,7 @@ final class DashboardDomainTests: XCTestCase {
         let record = health(
             date: target,
             exerciseMinutes: 33 + Int((1.4826 * 7).rounded()),
+            activeEnergy: 0,
             restingHeartRate: 63,
             heartRateVariability: 56
         )
@@ -347,6 +413,8 @@ final class DashboardDomainTests: XCTestCase {
         let history = makeHealthHistory(targetDate: target, count: 28) { index, date in
             health(date: date, exerciseMinutes: index, activeEnergy: index * 10)
         }
+        XCTAssertTrue(history[0].exerciseMinutesObserved)
+        XCTAssertTrue(history[0].activeEnergyObserved)
         let recovery = RecoveryCalculator.compute(
             record: health(date: target, exerciseMinutes: 0, activeEnergy: 0),
             history: history,
@@ -383,6 +451,47 @@ final class DashboardDomainTests: XCTestCase {
         XCTAssertEqual(pairs.first?.x, 0)
     }
 
+    func testDefaultedZeroActivityRemainsUnavailableInRecoveryAndPairSets() {
+        let target = "2026-07-30"
+        let history = makeHealthHistory(targetDate: target, count: 28) { index, date in
+            health(date: date, exerciseMinutes: index + 1, activeEnergy: (index + 1) * 10)
+        }
+        let missingActivity = health(date: target)
+        let recovery = RecoveryCalculator.compute(
+            record: missingActivity,
+            history: history,
+            sleepScore: 80
+        )
+        let activity = recovery.components.previousDayActivity
+
+        XCTAssertFalse(missingActivity.exerciseMinutesObserved)
+        XCTAssertFalse(missingActivity.activeEnergyObserved)
+        XCTAssertNil(activity.metrics.exerciseMinutes.value)
+        XCTAssertNil(activity.metrics.activeEnergy.value)
+        XCTAssertFalse(activity.metrics.exerciseMinutes.available)
+        XCTAssertFalse(activity.metrics.activeEnergy.available)
+        XCTAssertNil(activity.points)
+
+        let records = makeHealthHistory(targetDate: "2026-07-31", count: 28) { index, date in
+            health(
+                date: date,
+                sleepMinutes: 480,
+                exerciseMinutes: index == 0 ? nil : index,
+                sleepStart: "\(shiftDateKey(date, by: -1))T23:00:00+08:00",
+                sleepEnd: "\(date)T07:00:00+08:00",
+                longAwakenings: 0
+            )
+        }
+        let pairs = HabitHealthAnalyzer.buildPairSets(
+            healthRecords: records,
+            entries: [],
+            startDate: records[0].date,
+            endDate: records[27].date
+        )["exercise-next-sleep-score"]
+        XCTAssertEqual(pairs?.count, 27)
+        XCTAssertFalse(pairs?.contains { $0.date == records[0].date } ?? true)
+    }
+
     func testHabitHealthPairSetsUseSameAttributedDateAndDeduplicateCompletionIDs() throws {
         let records = [
             health(date: "2026-07-09", sleepMinutes: 480, exerciseMinutes: 42, sleepStart: "2026-07-09T23:50:00+08:00", sleepEnd: "2026-07-10T07:00:00+08:00", longAwakenings: 0),
@@ -408,6 +517,53 @@ final class DashboardDomainTests: XCTestCase {
         XCTAssertEqual(bedtime.date, "2026-07-09")
         XCTAssertEqual(bedtime.x, 50)
         XCTAssertGreaterThan(bedtime.y, 95)
+    }
+
+    func testPairSetsRejectNoncanonicalBoundsAndRecordsWithoutLosingCanonicalLeapDays() {
+        let records = [
+            health(
+                date: "2024-02-29",
+                sleepMinutes: 480,
+                exerciseMinutes: 0,
+                sleepStart: "2024-02-28T23:00:00Z",
+                sleepEnd: "2024-02-29T07:00:00Z",
+                longAwakenings: 0
+            ),
+            health(
+                date: "2024-2-029",
+                sleepMinutes: 480,
+                exerciseMinutes: 99,
+                sleepStart: "2024-02-28T23:00:00Z",
+                sleepEnd: "2024-02-29T07:00:00Z",
+                longAwakenings: 0
+            ),
+            health(
+                date: "2024-03-01",
+                sleepMinutes: 480,
+                exerciseMinutes: 1,
+                sleepStart: "2024-02-29T23:00:00Z",
+                sleepEnd: "2024-03-01T07:00:00Z",
+                longAwakenings: 0
+            )
+        ]
+        let malformedBounds = HabitHealthAnalyzer.buildPairSets(
+            healthRecords: records,
+            entries: [],
+            startDate: "2024-2-029",
+            endDate: "2024-03-01"
+        )
+        XCTAssertTrue(malformedBounds.values.allSatisfy(\.isEmpty))
+
+        let canonicalBounds = HabitHealthAnalyzer.buildPairSets(
+            healthRecords: records,
+            entries: [],
+            startDate: "2024-02-29",
+            endDate: "2024-03-01"
+        )
+        XCTAssertEqual(
+            canonicalBounds["exercise-next-sleep-score"]?.map(\.date),
+            ["2024-02-29", "2024-03-01"]
+        )
     }
 
     func testObservedZeroSleepRemainsInDurationAndRegularityPairs() throws {
@@ -671,7 +827,9 @@ private func health(
         sleepSegments: nil,
         steps: 0,
         exerciseMinutes: exerciseMinutes ?? 0,
+        exerciseMinutesObserved: exerciseMinutes != nil,
         activeEnergy: activeEnergy ?? 0,
+        activeEnergyObserved: activeEnergy != nil,
         restingHeartRate: restingHeartRate,
         averageHeartRate: averageHeartRate,
         sleepingHeartRate: sleepingHeartRate,
@@ -861,7 +1019,9 @@ private struct FixtureHealthSummary: Decodable {
             sleepSegments: sleepSegments,
             steps: steps ?? 0,
             exerciseMinutes: exerciseMinutes ?? 0,
+            exerciseMinutesObserved: exerciseMinutes != nil,
             activeEnergy: activeEnergy ?? 0,
+            activeEnergyObserved: activeEnergy != nil,
             restingHeartRate: restingHeartRate,
             averageHeartRate: averageHeartRate,
             sleepingHeartRate: sleepingHeartRate,

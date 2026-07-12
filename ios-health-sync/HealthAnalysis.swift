@@ -1355,9 +1355,13 @@ enum RecoveryCalculator {
         case .sleepingHeartRate:
             return record.sleepingHeartRate.map(Double.init)
         case .exerciseMinutes:
-            return record.exerciseMinutes >= 0 ? Double(record.exerciseMinutes) : nil
+            return record.exerciseMinutesObserved && record.exerciseMinutes >= 0
+                ? Double(record.exerciseMinutes)
+                : nil
         case .activeEnergy:
-            return record.activeEnergy >= 0 ? Double(record.activeEnergy) : nil
+            return record.activeEnergyObserved && record.activeEnergy >= 0
+                ? Double(record.activeEnergy)
+                : nil
         }
     }
 
@@ -1375,8 +1379,9 @@ enum RecoveryCalculator {
         guard value.count == 10 else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let pieces = value.split(separator: "-")
+        let pieces = value.split(separator: "-", omittingEmptySubsequences: false)
         guard pieces.count == 3,
+              pieces[0].count == 4, pieces[1].count == 2, pieces[2].count == 2,
               let year = Int(pieces[0]), let month = Int(pieces[1]), let day = Int(pieces[2]),
               let date = calendar.date(from: DateComponents(year: year, month: month, day: day)),
               calendar.dateComponents([.year, .month, .day], from: date) == DateComponents(year: year, month: month, day: day) else {
@@ -1499,7 +1504,9 @@ enum HabitHealthAnalyzer {
         }
         let exercisePairs = records.compactMap { record -> HabitHealthPair? in
             guard inRange(record.date) else { return nil }
-            let exercise = record.exerciseMinutes >= 0 ? Double(record.exerciseMinutes) : nil
+            let exercise = record.exerciseMinutesObserved && record.exerciseMinutes >= 0
+                ? Double(record.exerciseMinutes)
+                : nil
             return pair(date: record.date, x: exercise, y: scoreByDate[record.date]?.rawScore)
         }
         let bedtimePairs = entries.compactMap { entry -> HabitHealthPair? in
