@@ -96,6 +96,46 @@ final class DashboardDomainTests: XCTestCase {
     }
 
     @MainActor
+    func testHabitIDsAndCategoriesAreCanonicalBeforeValidationAndUpsert() throws {
+        let store = try SwiftDataAppStore.inMemory()
+        let createdAt = Date(timeIntervalSince1970: 1)
+
+        try store.saveHabit(Habit(
+            id: " walk ",
+            name: "  Morning Walk  ",
+            category: " Movement ",
+            active: true,
+            createdAt: createdAt,
+            archivedAt: nil
+        ))
+        try store.saveHabit(Habit(
+            id: "walk",
+            name: "Evening Walk",
+            category: " Recovery ",
+            active: false,
+            createdAt: createdAt,
+            archivedAt: Date(timeIntervalSince1970: 2)
+        ))
+
+        XCTAssertEqual(try store.loadHabits(), [
+            Habit(
+                id: "walk",
+                name: "Evening Walk",
+                category: "Recovery",
+                active: false,
+                createdAt: createdAt,
+                archivedAt: Date(timeIntervalSince1970: 2)
+            )
+        ])
+        XCTAssertThrowsError(
+            try store.saveHabit(Habit(id: " \n ", name: "Walk", category: "Movement", active: true, createdAt: createdAt, archivedAt: nil))
+        ) { XCTAssertEqual($0 as? AppStoreError, .invalidHabitID) }
+        XCTAssertThrowsError(
+            try store.saveHabit(Habit(id: "read", name: "Read", category: " \n ", active: true, createdAt: createdAt, archivedAt: nil))
+        ) { XCTAssertEqual($0 as? AppStoreError, .invalidHabitCategory) }
+    }
+
+    @MainActor
     func testEntryValidationCanonicalizesIDsAndEnforcesBoundaries() throws {
         let store = try SwiftDataAppStore.inMemory()
         let thousandIDs = (0..<1_000).map { "habit-\($0)" }
@@ -119,6 +159,73 @@ final class DashboardDomainTests: XCTestCase {
         ] {
             XCTAssertThrowsError(try store.saveEntry(entry), entry.date)
         }
+    }
+
+    @MainActor
+    func testEntryIDsCanonicalizeBeforeDeduplicationAndUniqueLimits() throws {
+        let store = try SwiftDataAppStore.inMemory()
+        let thousandIDs = (0..<1_000).map { "habit-\($0)" }
+
+        try store.saveEntry(HabitEntry(
+            date: "2026-07-13",
+            completedHabitIDs: ["walk", " walk "],
+            activeHabitIDs: thousandIDs + thousandIDs.map { " \($0) " }
+        ))
+
+        let entry = try XCTUnwrap(store.loadEntries().first)
+        XCTAssertEqual(entry.completedHabitIDs, ["walk"])
+        XCTAssertEqual(entry.activeHabitIDs, thousandIDs.sorted())
+        XCTAssertThrowsError(
+            try store.saveEntry(HabitEntry(date: "2026-07-14", completedHabitIDs: [" \n "], activeHabitIDs: []))
+        ) { XCTAssertEqual($0 as? AppStoreError, .invalidHabitID) }
+        XCTAssertThrowsError(
+            try store.saveEntry(HabitEntry(date: "2026-07-14", completedHabitIDs: [], activeHabitIDs: [" \t "]))
+        ) { XCTAssertEqual($0 as? AppStoreError, .invalidHabitID) }
+    }
+
+    @MainActor
+    func testInvalidSingletonAndSameIdentityUpsertsPreserveEveryOriginalValue() throws {
+        let store = try SwiftDataAppStore.inMemory()
+        let originalProfile = profile(dailyCalorieGoal: 2_000)
+        let originalHabit = Habit(
+            id: "walk",
+            name: "Walk",
+            category: "Movement",
+            active: true,
+            createdAt: Date(timeIntervalSince1970: 1),
+            archivedAt: nil
+        )
+        let originalEntry = HabitEntry(
+            date: "2026-07-13",
+            completedHabitIDs: ["walk"],
+            activeHabitIDs: ["read", "walk"]
+        )
+        try store.saveProfile(originalProfile)
+        try store.saveHabit(originalHabit)
+        try store.saveEntry(originalEntry)
+
+        var invalidProfile = originalProfile
+        invalidProfile.sleepTargetMinutes = 419
+        invalidProfile.updatedAt = Date(timeIntervalSince1970: 99)
+        XCTAssertThrowsError(try store.saveProfile(invalidProfile))
+        XCTAssertThrowsError(try store.saveHabit(Habit(
+            id: " walk ",
+            name: "Changed",
+            category: " \n ",
+            active: false,
+            createdAt: Date(timeIntervalSince1970: 2),
+            archivedAt: Date(timeIntervalSince1970: 3)
+        )))
+        XCTAssertThrowsError(try store.saveEntry(HabitEntry(
+            date: originalEntry.date,
+            completedHabitIDs: [" \n "],
+            activeHabitIDs: ["changed"]
+        )))
+
+        XCTAssertEqual(try store.loadProfile(), originalProfile)
+        XCTAssertEqual(try store.storedProfileCount(), 1)
+        XCTAssertEqual(try store.loadHabits(), [originalHabit])
+        XCTAssertEqual(try store.loadEntries(), [originalEntry])
     }
 
     @MainActor
@@ -147,6 +254,59 @@ final class DashboardDomainTests: XCTestCase {
         XCTAssertEqual(try store.loadEntries(), [
             HabitEntry(date: "2026-07-13", completedHabitIDs: ["walk"], activeHabitIDs: ["read", "walk"])
         ])
+    }
+
+    @MainActor
+    func testCompletionCanonicalizesHabitIDBeforeLookupAndPersistence() throws {
+        let store = try SwiftDataAppStore.inMemory()
+        try store.saveHabit(Habit(
+            id: " walk ",
+            name: "Walk",
+            category: " Movement ",
+            active: true,
+            createdAt: Date(timeIntervalSince1970: 1),
+            archivedAt: nil
+        ))
+
+        try store.setCompletion(habitID: " walk ", date: "2026-07-13", completed: true)
+
+        XCTAssertEqual(try store.loadEntries(), [
+            HabitEntry(date: "2026-07-13", completedHabitIDs: ["walk"], activeHabitIDs: ["walk"])
+        ])
+        XCTAssertThrowsError(try store.setCompletion(habitID: " \n ", date: "2026-07-14", completed: true)) {
+            XCTAssertEqual($0 as? AppStoreError, .invalidHabitID)
+        }
+        XCTAssertEqual(try store.loadEntries().count, 1)
+    }
+
+    @MainActor
+    func testCompletionRejectsMoreThanOneThousandActiveHabitsWithoutCreatingEntry() throws {
+        let store = try SwiftDataAppStore.inMemory()
+        for index in 0...1_000 {
+            try store.saveHabit(Habit(
+                id: "habit-\(index)",
+                name: "Habit \(index)",
+                category: "Test",
+                active: true,
+                createdAt: Date(timeIntervalSince1970: TimeInterval(index)),
+                archivedAt: nil
+            ))
+        }
+
+        XCTAssertThrowsError(try store.setCompletion(habitID: "habit-0", date: "2026-07-13", completed: true)) {
+            XCTAssertEqual($0 as? AppStoreError, .tooManyActiveHabitIDs)
+        }
+        XCTAssertTrue(try store.loadEntries().isEmpty)
+    }
+
+    @MainActor
+    func testCompletionRejectsUnknownHabitOnFreshDateWithoutCreatingEntry() throws {
+        let store = try SwiftDataAppStore.inMemory()
+
+        XCTAssertThrowsError(try store.setCompletion(habitID: "unknown", date: "2026-07-13", completed: true)) {
+            XCTAssertEqual($0 as? AppStoreError, .habitNotActiveOnDate)
+        }
+        XCTAssertTrue(try store.loadEntries().isEmpty)
     }
 
     @MainActor

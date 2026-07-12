@@ -219,7 +219,7 @@ final class SwiftDataAppStore: AppStoring {
         } else {
             context.insert(StoredProfile(profile))
         }
-        try context.save()
+        try saveContext()
     }
 
     func storedProfileCount() throws -> Int {
@@ -245,7 +245,7 @@ final class SwiftDataAppStore: AppStoring {
         } else {
             context.insert(StoredHabit(normalized))
         }
-        try context.save()
+        try saveContext()
     }
 
     func loadEntries() throws -> [HabitEntry] {
@@ -262,43 +262,43 @@ final class SwiftDataAppStore: AppStoring {
         } else {
             context.insert(StoredHabitEntry(normalized))
         }
-        try context.save()
+        try saveContext()
     }
 
     func setCompletion(habitID: String, date: String, completed: Bool) throws {
-        try validateHabitID(habitID)
+        let habitID = try normalizedHabitID(habitID)
         guard Self.isCanonicalLocalDate(date) else { throw AppStoreError.invalidEntryDate }
 
         let entries = try context.fetch(FetchDescriptor<StoredHabitEntry>())
-        let storedEntry: StoredHabitEntry
-        let createdEntry: Bool
-        if let existing = entries.first(where: { $0.date == date }) {
-            storedEntry = existing
-            createdEntry = false
+        let storedEntry = entries.first(where: { $0.date == date })
+        let entry: HabitEntry
+        if let storedEntry {
+            entry = try normalized(storedEntry.entry)
         } else {
             let activeIDs = try loadHabits().filter(\.active).map(\.id)
-            guard activeIDs.count <= 1_000 else { throw AppStoreError.tooManyActiveHabitIDs }
-            let entry = HabitEntry(date: date, completedHabitIDs: [], activeHabitIDs: activeIDs.sorted())
-            storedEntry = StoredHabitEntry(entry)
-            context.insert(storedEntry)
-            createdEntry = true
+            entry = try normalized(HabitEntry(date: date, completedHabitIDs: [], activeHabitIDs: activeIDs))
         }
 
-        guard storedEntry.activeHabitIDs.contains(habitID) else {
-            if createdEntry { context.delete(storedEntry) }
-            throw AppStoreError.habitNotActiveOnDate
-        }
+        guard entry.activeHabitIDs.contains(habitID) else { throw AppStoreError.habitNotActiveOnDate }
 
-        var completedIDs = Set(storedEntry.completedHabitIDs)
+        var completedIDs = Set(entry.completedHabitIDs)
         if completed {
             completedIDs.insert(habitID)
         } else {
             completedIDs.remove(habitID)
         }
-        guard completedIDs.count <= 1_000 else { throw AppStoreError.tooManyCompletedHabitIDs }
-        storedEntry.completedHabitIDs = completedIDs.sorted()
-        storedEntry.activeHabitIDs = Array(Set(storedEntry.activeHabitIDs)).sorted()
-        try context.save()
+        let updatedEntry = try normalized(HabitEntry(
+            date: date,
+            completedHabitIDs: Array(completedIDs),
+            activeHabitIDs: entry.activeHabitIDs
+        ))
+
+        if let storedEntry {
+            storedEntry.update(with: updatedEntry)
+        } else {
+            context.insert(StoredHabitEntry(updatedEntry))
+        }
+        try saveContext()
     }
 
     private func validate(_ profile: AppProfile) throws {
@@ -315,14 +315,15 @@ final class SwiftDataAppStore: AppStoring {
     }
 
     private func normalized(_ habit: Habit) throws -> Habit {
-        try validateHabitID(habit.id)
+        let id = try normalizedHabitID(habit.id)
         let name = habit.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let category = habit.category.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...256).contains(name.count) else { throw AppStoreError.invalidHabitName }
-        guard (1...128).contains(habit.category.count) else { throw AppStoreError.invalidHabitCategory }
+        guard (1...128).contains(category.count) else { throw AppStoreError.invalidHabitCategory }
         return Habit(
-            id: habit.id,
+            id: id,
             name: name,
-            category: habit.category,
+            category: category,
             active: habit.active,
             createdAt: habit.createdAt,
             archivedAt: habit.archivedAt
@@ -331,10 +332,8 @@ final class SwiftDataAppStore: AppStoring {
 
     private func normalized(_ entry: HabitEntry) throws -> HabitEntry {
         guard Self.isCanonicalLocalDate(entry.date) else { throw AppStoreError.invalidEntryDate }
-        try entry.completedHabitIDs.forEach(validateHabitID)
-        try entry.activeHabitIDs.forEach(validateHabitID)
-        let completedIDs = Array(Set(entry.completedHabitIDs)).sorted()
-        let activeIDs = Array(Set(entry.activeHabitIDs)).sorted()
+        let completedIDs = Array(Set(try entry.completedHabitIDs.map(normalizedHabitID))).sorted()
+        let activeIDs = Array(Set(try entry.activeHabitIDs.map(normalizedHabitID))).sorted()
         guard completedIDs.count <= 1_000 else { throw AppStoreError.tooManyCompletedHabitIDs }
         guard activeIDs.count <= 1_000 else { throw AppStoreError.tooManyActiveHabitIDs }
         return HabitEntry(
@@ -344,8 +343,19 @@ final class SwiftDataAppStore: AppStoring {
         )
     }
 
-    private func validateHabitID(_ id: String) throws {
+    private func normalizedHabitID(_ id: String) throws -> String {
+        let id = id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...128).contains(id.count) else { throw AppStoreError.invalidHabitID }
+        return id
+    }
+
+    private func saveContext() throws {
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
+        }
     }
 
     private static func isCanonicalLocalDate(_ value: String) -> Bool {
