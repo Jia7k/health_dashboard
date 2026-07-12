@@ -216,9 +216,10 @@ enum SleepScoreCalculator {
         ].reduce(0, +)
         let earned = [duration.points, continuity.points, regularity.points, timing.points]
             .compactMap { $0 }.reduce(0, +)
-        let score: Int? = duration.nightlyPoints == nil || availableMaximum < 60
+        let rawScore: Double? = duration.nightlyPoints == nil || availableMaximum < 60
             ? nil
-            : Int((100 * earned / availableMaximum).rounded())
+            : 100 * earned / availableMaximum
+        let score = rawScore.map { Int($0.rounded()) }
         let validSleepDates = countValidSleepDates(record, history)
         let rawSegmentCoverage = resolvedSleepIntervals(record)?.segmentCoverage
         let confidence = sleepConfidence(
@@ -238,7 +239,7 @@ enum SleepScoreCalculator {
         return SleepScoreResult(
             score: score,
             coverage: Int(availableMaximum),
-            label: score.map(sleepScoreLabel),
+            label: rawScore.map(sleepScoreLabel),
             confidence: confidence,
             components: components,
             analysis: analysis,
@@ -809,7 +810,7 @@ enum SleepScoreCalculator {
         value.rounded() == value ? String(Int(value)) : String(value)
     }
 
-    private static func sleepScoreLabel(_ score: Int) -> String {
+    private static func sleepScoreLabel(_ score: Double) -> String {
         let bounded = min(100, max(0, score))
         if bounded <= 40 { return "Very Low" }
         if bounded <= 60 { return "Low" }
@@ -988,10 +989,12 @@ enum SleepScoreCalculator {
     }
 
     private static func localClockMinutes(_ value: String?) -> Double? {
-        guard let value, value.count >= 16 else { return nil }
-        let separator = value.index(value.startIndex, offsetBy: 10)
-        guard value[separator] == "T" else { return nil }
-        let hourStart = value.index(after: separator)
+        guard let value,
+              let suffix = value.range(
+                of: #"T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2})$"#,
+                options: .regularExpression
+              ) else { return nil }
+        let hourStart = value.index(after: suffix.lowerBound)
         let minuteStart = value.index(hourStart, offsetBy: 3)
         guard let hour = Int(value[hourStart..<value.index(hourStart, offsetBy: 2)]),
               let minute = Int(value[minuteStart..<value.index(minuteStart, offsetBy: 2)]),

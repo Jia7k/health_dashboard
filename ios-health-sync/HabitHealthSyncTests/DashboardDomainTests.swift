@@ -106,7 +106,15 @@ final class DashboardDomainTests: XCTestCase {
         XCTAssertNil(result.confidence.segmentCoverage)
     }
 
-    func testOptionalSecondTimestampsPreserveTimingAndScore() {
+    func testSleepScoreLabelUsesUnroundedAggregateAcrossThreshold() {
+        let record = HealthSummary.scoredFixture(sleepMinutes: 314)
+        let result = SleepScoreCalculator.compute(record: record, history: [record])
+
+        XCTAssertEqual(result.score, 80)
+        XCTAssertEqual(result.label, "High")
+    }
+
+    func testOptionalSecondTimestampsPreserveTimingScheduleAndScore() {
         let record = HealthSummary.scoredFixture(
             sleepStart: "2026-07-13T23:00+08:00",
             sleepEnd: "2026-07-14T07:00+08:00"
@@ -116,6 +124,24 @@ final class DashboardDomainTests: XCTestCase {
         XCTAssertEqual(result.components.timing.overlapMinutes, 120)
         XCTAssertEqual(result.coverage, 60)
         XCTAssertEqual(result.score, 100)
+        XCTAssertEqual(result.analysis.schedule.current.bedtimeMinutes, 1_380)
+        XCTAssertEqual(result.analysis.schedule.current.wakeTimeMinutes, 420)
+        XCTAssertEqual(result.analysis.schedule.current.midpointMinutes, 180)
+        XCTAssertEqual(result.analysis.schedule.windows.sevenDay.validNights, 1)
+    }
+
+    func testUnsupportedTimestampSuffixDoesNotCreateScheduleObservations() {
+        let record = HealthSummary.scoredFixture(
+            sleepStart: "2026-07-13T23:00:00+0800",
+            sleepEnd: "2026-07-14T07:00:00+0800"
+        )
+        let result = SleepScoreCalculator.compute(record: record, history: [record])
+
+        XCTAssertNil(result.analysis.schedule.current.bedtimeMinutes)
+        XCTAssertNil(result.analysis.schedule.current.wakeTimeMinutes)
+        XCTAssertNil(result.analysis.schedule.current.midpointMinutes)
+        XCTAssertEqual(result.analysis.schedule.windows.sevenDay.validNights, 0)
+        XCTAssertEqual(result.analysis.schedule.windows.twentyEightDay.validNights, 0)
     }
 
     func testDuplicateHistoryDatesUseTheLastObservation() {
@@ -368,12 +394,13 @@ private extension HealthSummary {
     }
 
     static func scoredFixture(
+        sleepMinutes: Int = 480,
         sleepStart: String = "2026-07-13T23:00:00+08:00",
         sleepEnd: String = "2026-07-14T07:00:00+08:00"
     ) -> HealthSummary {
         HealthSummary(
-            date: "2026-07-14", sleepMinutes: 480,
-            mainSleepMinutes: 480, napMinutes: 0,
+            date: "2026-07-14", sleepMinutes: sleepMinutes,
+            mainSleepMinutes: sleepMinutes, napMinutes: 0,
             inBedMinutes: nil, awakeMinutes: 0,
             coreSleepMinutes: nil, deepSleepMinutes: nil, remSleepMinutes: nil,
             unspecifiedSleepMinutes: nil,
