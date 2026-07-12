@@ -75,7 +75,11 @@ enum DashboardComposer {
         habits: [Habit],
         entries: [HabitEntry]
     ) -> DashboardSnapshot {
-        let ordered = health.sorted { $0.date < $1.date }
+        var healthByDate: [String: HealthSummary] = [:]
+        for record in health {
+            healthByDate[record.date] = record
+        }
+        let ordered = healthByDate.values.sorted { $0.date < $1.date }
         let record = ordered.first { $0.date == selectedDate }
         let sleep = SleepScoreCalculator.compute(
             record: record,
@@ -102,11 +106,18 @@ struct DashboardCacheRecord: Equatable, Sendable {
 
 protocol DashboardCaching: Sendable {
     func load() async -> DashboardCacheRecord?
-    func save(_ record: DashboardCacheRecord) async throws
+    func save(_ record: DashboardCacheRecord, generation: UInt64) async throws
+}
+
+extension DashboardCaching {
+    func save(_ record: DashboardCacheRecord) async throws {
+        try await save(record, generation: 0)
+    }
 }
 
 actor MemoryDashboardCache: DashboardCaching {
     private var record: DashboardCacheRecord?
+    private var latestGeneration: UInt64 = 0
 
     init(initial: DashboardCacheRecord? = nil) {
         record = initial
@@ -116,8 +127,10 @@ actor MemoryDashboardCache: DashboardCaching {
         record
     }
 
-    func save(_ record: DashboardCacheRecord) throws {
+    func save(_ record: DashboardCacheRecord, generation: UInt64) throws {
+        latestGeneration = max(latestGeneration, generation)
         try Task.checkCancellation()
+        guard generation == latestGeneration else { return }
         self.record = record
     }
 }
@@ -132,6 +145,7 @@ actor FileDashboardCache: DashboardCaching {
     static let schemaVersion = 1
 
     let url: URL
+    private var latestGeneration: UInt64 = 0
 
     init(url: URL) {
         self.url = url
@@ -160,8 +174,10 @@ actor FileDashboardCache: DashboardCaching {
         )
     }
 
-    func save(_ record: DashboardCacheRecord) throws {
+    func save(_ record: DashboardCacheRecord, generation: UInt64) throws {
+        latestGeneration = max(latestGeneration, generation)
         try Task.checkCancellation()
+        guard generation == latestGeneration else { return }
         let envelope = Envelope(
             schemaVersion: Self.schemaVersion,
             snapshot: record.snapshot,

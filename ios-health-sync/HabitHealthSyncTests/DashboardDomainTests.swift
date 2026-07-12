@@ -1210,6 +1210,67 @@ final class DashboardDomainTests: XCTestCase {
         }
     }
 
+    func testDashboardComposerUsesInputLastWriteWinsForDuplicateDatesEverywhere() {
+        let earlierFirst = healthSummary(
+            date: "2026-07-11",
+            sleepMinutes: 300,
+            source: "earlier-first"
+        )
+        let earlierLast = healthSummary(
+            date: "2026-07-11",
+            sleepMinutes: 600,
+            source: "earlier-last"
+        )
+        let selectedFirst = healthSummary(
+            date: "2026-07-12",
+            sleepMinutes: 420,
+            source: "selected-first"
+        )
+        let selectedLast = healthSummary(
+            date: "2026-07-12",
+            sleepMinutes: 480,
+            source: "selected-last"
+        )
+        let later = healthSummary(date: "2026-07-13", sleepMinutes: 450, source: "later")
+        let arrangements = [
+            (
+                input: [earlierFirst, selectedFirst, later, earlierLast, selectedLast],
+                normalized: [earlierLast, selectedLast, later]
+            ),
+            (
+                input: [selectedLast, earlierLast, later, selectedFirst, earlierFirst],
+                normalized: [earlierFirst, selectedFirst, later]
+            )
+        ]
+
+        for arrangement in arrangements {
+            let selected = arrangement.normalized[1]
+            let expectedSleep = SleepScoreCalculator.compute(
+                record: selected,
+                history: arrangement.normalized,
+                sleepTargetMinutes: 480
+            )
+            let snapshot = DashboardComposer.compose(
+                selectedDate: selected.date,
+                health: arrangement.input,
+                profile: .default,
+                habits: [],
+                entries: []
+            )
+
+            XCTAssertEqual(snapshot.health, selected)
+            XCTAssertEqual(snapshot.sleep, expectedSleep)
+            XCTAssertEqual(
+                snapshot.recovery,
+                RecoveryCalculator.compute(
+                    record: selected,
+                    history: arrangement.normalized,
+                    sleepScore: expectedSleep
+                )
+            )
+        }
+    }
+
     func testMemoryDashboardCacheRoundTripsOnlyDerivedSnapshotAndTimestamp() async throws {
         let record = DashboardCacheRecord(
             snapshot: dashboardSnapshot(date: "2026-07-13"),
@@ -1313,7 +1374,9 @@ final class DashboardDomainTests: XCTestCase {
         XCTAssertEqual(coordinator.freshness, .cached)
         let requestedDayCounts = await health.requestedDayCounts
         XCTAssertEqual(requestedDayCounts, [120])
-        await health.resumeRequest(occurrence: 1, with: .success([]))
+        await health.resumeRequest(occurrence: 1, with: .success([
+            healthSummary(date: "2026-07-13", sleepMinutes: 480)
+        ]))
         await refresh.value
     }
 
@@ -1337,7 +1400,9 @@ final class DashboardDomainTests: XCTestCase {
         let requestedDayCounts = await health.requestedDayCounts
         XCTAssertEqual(authorizationRequestCount, 1)
         XCTAssertEqual(requestedDayCounts, [120])
-        await health.resumeRequest(occurrence: 1, with: .success([]))
+        await health.resumeRequest(occurrence: 1, with: .success([
+            healthSummary(date: "2026-07-13", sleepMinutes: 480)
+        ]))
         await first.value
         await second.value
     }
@@ -1360,7 +1425,9 @@ final class DashboardDomainTests: XCTestCase {
 
         let retry = Task { await coordinator.refresh() }
         await health.waitUntilRequested(dayCount: 120, occurrence: 2)
-        await health.resumeRequest(occurrence: 2, with: .success([]))
+        await health.resumeRequest(occurrence: 2, with: .success([
+            healthSummary(date: "2026-07-13", sleepMinutes: 480)
+        ]))
         await retry.value
 
         let requestedDayCounts = await health.requestedDayCounts
@@ -1436,26 +1503,47 @@ final class DashboardDomainTests: XCTestCase {
     }
 
     @MainActor
-    func testEmptyHealthRecordsStillPublishFreshSelectedDateSnapshot() async throws {
-        let health = ControlledHealthRepository()
-        let now = Date(timeIntervalSince1970: 200)
-        let coordinator = AppCoordinator(
-            health: health,
-            store: try SwiftDataAppStore.inMemory(),
-            cache: MemoryDashboardCache(),
-            launchArguments: [],
-            now: { now },
-            selectedDate: { "2026-07-13" }
-        )
+    func testEmptyAndMissingSelectedDateResponsesPreservePriorStateAndFailActionably() async throws {
+        let selectedDate = "2026-07-13"
+        let cachedAt = Date(timeIntervalSince1970: 100)
+        let priorSnapshot = dashboardSnapshot(date: "2026-07-12")
+        let responses = [
+            [HealthSummary](),
+            [healthSummary(date: "2026-07-12", sleepMinutes: 480)]
+        ]
 
-        let refresh = Task { await coordinator.refresh() }
-        await health.waitUntilRequested(dayCount: 120, occurrence: 1)
-        await health.resumeRequest(occurrence: 1, with: .success([]))
-        await refresh.value
+        for response in responses {
+            for hasPriorSnapshot in [false, true] {
+                let health = ControlledHealthRepository()
+                let initialRecord = hasPriorSnapshot
+                    ? DashboardCacheRecord(snapshot: priorSnapshot, lastSuccessfulAt: cachedAt)
+                    : nil
+                let cache = MemoryDashboardCache(initial: initialRecord)
+                let coordinator = AppCoordinator(
+                    health: health,
+                    store: try SwiftDataAppStore.inMemory(),
+                    cache: cache,
+                    launchArguments: [],
+                    now: { Date(timeIntervalSince1970: 200) },
+                    selectedDate: { selectedDate }
+                )
 
-        XCTAssertEqual(coordinator.snapshot?.selectedDate, "2026-07-13")
-        XCTAssertNil(coordinator.snapshot?.health)
-        XCTAssertEqual(coordinator.freshness, .fresh(now))
+                let refresh = Task { await coordinator.refresh() }
+                await health.waitUntilRequested(dayCount: 120, occurrence: 1)
+                await health.resumeRequest(occurrence: 1, with: .success(response))
+                await refresh.value
+
+                XCTAssertEqual(coordinator.snapshot, hasPriorSnapshot ? priorSnapshot : nil)
+                XCTAssertEqual(
+                    coordinator.freshness,
+                    .failed(lastSuccessfulAt: hasPriorSnapshot ? cachedAt : nil)
+                )
+                XCTAssertTrue(coordinator.errorMessage?.contains(selectedDate) == true)
+                XCTAssertTrue(coordinator.errorMessage?.localizedCaseInsensitiveContains("refresh") == true)
+                let cachedRecord = await cache.load()
+                XCTAssertEqual(cachedRecord, initialRecord)
+            }
+        }
     }
 
     @MainActor
@@ -1534,6 +1622,40 @@ final class DashboardDomainTests: XCTestCase {
         XCTAssertNil(coordinator.errorMessage)
     }
 
+    @MainActor
+    func testSuspendedStaleSaveCannotOverwriteCurrentSnapshotOrCache() async throws {
+        let health = ControlledHealthRepository(honorsCancellation: false)
+        let cache = SuspendedFirstSaveDashboardCache()
+        let coordinator = AppCoordinator(
+            health: health,
+            store: try SwiftDataAppStore.inMemory(),
+            cache: cache,
+            launchArguments: [],
+            selectedDate: { "2026-07-13" }
+        )
+
+        let stale = Task { await coordinator.refresh() }
+        await health.waitUntilRequested(dayCount: 120, occurrence: 1)
+        await health.resumeRequest(occurrence: 1, with: .success([
+            healthSummary(date: "2026-07-13", sleepMinutes: 420, source: "generation-1")
+        ]))
+        await cache.waitUntilFirstSaveSuspends()
+        coordinator.cancelRefresh()
+
+        let current = Task { await coordinator.refresh() }
+        await health.waitUntilRequested(dayCount: 120, occurrence: 2)
+        await health.resumeRequest(occurrence: 2, with: .success([
+            healthSummary(date: "2026-07-13", sleepMinutes: 480, source: "generation-2")
+        ]))
+        await current.value
+        await cache.resumeFirstSave()
+        await stale.value
+
+        XCTAssertEqual(coordinator.snapshot?.health?.source, "generation-2")
+        let cachedRecord = await cache.load()
+        XCTAssertEqual(cachedRecord?.snapshot.health?.source, "generation-2")
+    }
+
     func testHealthProvidersAreSendable() {
         assertSendable(HealthKitClient.self)
         assertSendable(FixtureHealthRepository.self)
@@ -1599,6 +1721,44 @@ private actor ControlledHealthRepository: HealthDataProviding {
         guard honorsCancellation, let request = pending[occurrence], request.id == id else { return }
         pending.removeValue(forKey: occurrence)
         request.continuation.resume(throwing: CancellationError())
+    }
+}
+
+private actor SuspendedFirstSaveDashboardCache: DashboardCaching {
+    private var record: DashboardCacheRecord?
+    private var saveCount = 0
+    private var latestGeneration: UInt64 = 0
+    private var firstSaveContinuation: CheckedContinuation<Void, Never>?
+    private var suspensionWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func load() -> DashboardCacheRecord? {
+        record
+    }
+
+    func save(_ record: DashboardCacheRecord, generation: UInt64) async throws {
+        latestGeneration = max(latestGeneration, generation)
+        saveCount += 1
+        if saveCount == 1 {
+            suspensionWaiters.forEach { $0.resume() }
+            suspensionWaiters.removeAll()
+            await withCheckedContinuation { continuation in
+                firstSaveContinuation = continuation
+            }
+        }
+        guard generation == latestGeneration else { return }
+        self.record = record
+    }
+
+    func waitUntilFirstSaveSuspends() async {
+        if firstSaveContinuation != nil { return }
+        await withCheckedContinuation { continuation in
+            suspensionWaiters.append(continuation)
+        }
+    }
+
+    func resumeFirstSave() {
+        firstSaveContinuation?.resume()
+        firstSaveContinuation = nil
     }
 }
 

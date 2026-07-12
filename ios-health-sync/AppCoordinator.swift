@@ -96,6 +96,9 @@ final class AppCoordinator: ObservableObject {
             let summaries = try await health.summariesForRecentDays(120)
             try Task.checkCancellation()
             guard isCurrent(token) else { return }
+            guard summaries.contains(where: { $0.date == date }) else {
+                throw DashboardRefreshError.selectedDateUnavailable(date)
+            }
 
             let composed = DashboardComposer.compose(
                 selectedDate: date,
@@ -109,7 +112,9 @@ final class AppCoordinator: ObservableObject {
                 snapshot: composed,
                 lastSuccessfulAt: completedAt
             )
-            try? await cache.save(cacheRecord)
+            try Task.checkCancellation()
+            guard isCurrent(token) else { return }
+            try? await cache.save(cacheRecord, generation: token)
             try Task.checkCancellation()
             guard isCurrent(token) else { return }
 
@@ -137,5 +142,16 @@ final class AppCoordinator: ObservableObject {
         formatter.timeZone = .current
         formatter.dateFormat = "yyyy-MM-dd"
         return formatter.string(from: Date())
+    }
+}
+
+private enum DashboardRefreshError: LocalizedError {
+    case selectedDateUnavailable(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .selectedDateUnavailable(let date):
+            return "No health data is available for \(date). Check Health access and refresh again."
+        }
     }
 }
