@@ -67,6 +67,8 @@
 			isa = PBXGroup;
 			children = (
 				2B1010402C41000100000001 /* . */,
+				2B1010432C41000100000001 /* HabitHealthSyncTests */,
+				2B1010442C41000100000001 /* HabitHealthSyncUITests */,
 				2B1010412C41000100000001 /* Frameworks */,
 				2B1010422C41000100000001 /* Products */,
 			);
