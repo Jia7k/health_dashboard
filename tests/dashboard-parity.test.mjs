@@ -10,7 +10,29 @@ const fixturePath = new URL("./fixtures/dashboard-parity.json", import.meta.url)
 
 test("dashboard parity fixture remains the behavior oracle", async () => {
   const fixture = JSON.parse(await readFile(fixturePath, "utf8"));
+  const expectedRootKeys = ["schemaVersion", "statistics", "sleepScores", "recovery", "gamification"].sort();
+  assert.deepEqual(Object.keys(fixture).sort(), expectedRootKeys);
   assert.equal(fixture.schemaVersion, 1);
+
+  const caseIds = [
+    ...fixture.statistics,
+    ...fixture.sleepScores,
+    ...fixture.recovery,
+    ...fixture.gamification
+  ].map(({ id }) => id);
+  const expectedCaseIds = [
+    "complete-night",
+    "duration-only",
+    "missing-duration",
+    "partial-continuity",
+    "regularity-midnight",
+    "calibrating-recovery",
+    "mature-recovery",
+    "full-board-xp",
+    "archived-streak"
+  ].sort();
+  assert.equal(new Set(caseIds).size, 9);
+  assert.deepEqual([...new Set(caseIds)].sort(), expectedCaseIds);
 
   for (const item of fixture.statistics) {
     assert.deepEqual(projectHealthRecords(item.records).map(selectProjectedRecord), item.expected, item.id);

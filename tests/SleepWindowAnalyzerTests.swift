@@ -359,6 +359,11 @@ private func testSleepStartUsesInclusiveEightAMCutoff() throws {
     let target = date(2026, 7, 11, 0, calendar: cal)
     try expect(SleepRecordAttribution.attributedDate(
         targetDate: target,
+        sleepStart: nil,
+        calendar: cal
+    ) == cal.startOfDay(for: target), "a missing sleep start should use the target day")
+    try expect(SleepRecordAttribution.attributedDate(
+        targetDate: target,
         sleepStart: date(2026, 7, 11, 7, 59, 59, calendar: cal),
         calendar: cal
     ) == date(2026, 7, 10, 0, calendar: cal), "a sleep start before 08:00 belongs to the previous day")
