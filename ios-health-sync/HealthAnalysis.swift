@@ -1075,3 +1075,540 @@ private struct DriverCandidate {
     let available: Bool
     let driver: SleepDriver
 }
+
+enum RecoveryCalculator {
+    enum BaselineField: String, Sendable {
+        case heartRateVariabilitySDNN
+        case restingHeartRate
+        case averageHeartRate
+        case sleepingHeartRate
+        case exerciseMinutes
+        case activeEnergy
+    }
+
+    private static let baselineWindowDays = 28
+    private static let minimumBaselineSamples = 14
+    private static let madConsistencyScale = 1.4826
+    private static let disclaimer = "Recovery Context is a wellness estimate, not a medical assessment."
+
+    static func compute(
+        record: HealthSummary,
+        history: [HealthSummary],
+        sleepScore: SleepScoreResult
+    ) -> RecoveryResult {
+        compute(record: record, history: history, sleepScore: sleepScore.score.map(Double.init))
+    }
+
+    static func compute(
+        record: HealthSummary,
+        history: [HealthSummary],
+        sleepScore: Double?
+    ) -> RecoveryResult {
+        let daysCollected = calibrationDays(history, targetDate: record.date)
+        let maturity = round10(min(Double(daysCollected) / Double(baselineWindowDays), 1))
+        let sleepPoints = sleepScore.flatMap { (0...100).contains($0) && $0.isFinite ? $0 : nil }
+        let emptyHRV = unavailableHeartComponent(weight: 20)
+        let emptyResting = unavailableHeartComponent(weight: 15)
+        let emptyActivity = unavailableActivityComponent(date: validDate(record.date) ? record.date : nil)
+        let trends = RecoveryHeartTrends(
+            averageHeartRate: heartTrend(record: record, history: history, field: .averageHeartRate),
+            sleepingHeartRate: heartTrend(record: record, history: history, field: .sleepingHeartRate)
+        )
+
+        guard daysCollected >= baselineWindowDays else {
+            return RecoveryResult(
+                status: .calibrating,
+                daysCollected: daysCollected,
+                daysRequired: baselineWindowDays,
+                score: nil,
+                availableWeight: 0,
+                baselineMaturity: maturity,
+                confidence: RecoveryConfidence(score: nil, label: nil),
+                components: RecoveryComponents(
+                    sleep: RecoveryWeightedComponent(weight: 50, points: sleepPoints),
+                    heartRateVariability: emptyHRV,
+                    restingHeartRate: emptyResting,
+                    previousDayActivity: emptyActivity
+                ),
+                heartTrends: trends,
+                disclaimer: disclaimer
+            )
+        }
+
+        let hrv = heartComponent(
+            value: record.heartRateVariabilitySDNN,
+            baseline: personalBaseline(records: history, field: .heartRateVariabilitySDNN, date: record.date),
+            direction: 1,
+            weight: 20
+        )
+        let resting = heartComponent(
+            value: record.restingHeartRate.map(Double.init),
+            baseline: personalBaseline(records: history, field: .restingHeartRate, date: record.date),
+            direction: -1,
+            weight: 15
+        )
+        let activity = activityComponent(record: record, history: history)
+        let components = RecoveryComponents(
+            sleep: RecoveryWeightedComponent(weight: 50, points: sleepPoints),
+            heartRateVariability: hrv,
+            restingHeartRate: resting,
+            previousDayActivity: activity
+        )
+        let weighted: [(Double, Double?)] = [
+            (components.sleep.weight, components.sleep.points),
+            (components.heartRateVariability.weight, components.heartRateVariability.points),
+            (components.restingHeartRate.weight, components.restingHeartRate.points),
+            (components.previousDayActivity.weight, components.previousDayActivity.points)
+        ]
+        let availableWeight = weighted.reduce(0) { $0 + ($1.1 == nil ? 0 : $1.0) }
+        let weightedPoints = weighted.reduce(0) { total, component in
+            total + (component.1.map { component.0 * $0 } ?? 0)
+        }
+        let score = availableWeight == 0 ? nil : round10(weightedPoints / availableWeight)
+        let confidenceScore = round10(availableWeight * maturity)
+
+        return RecoveryResult(
+            status: .ready,
+            daysCollected: daysCollected,
+            daysRequired: baselineWindowDays,
+            score: score,
+            availableWeight: availableWeight,
+            baselineMaturity: maturity,
+            confidence: RecoveryConfidence(score: confidenceScore, label: confidenceLabel(confidenceScore)),
+            components: components,
+            heartTrends: trends,
+            disclaimer: disclaimer
+        )
+    }
+
+    static func personalBaseline(
+        records: [HealthSummary],
+        field: BaselineField,
+        date: String
+    ) -> PersonalBaseline? {
+        guard let targetDay = dateOrdinal(date) else { return nil }
+        let firstDay = targetDay - baselineWindowDays
+        var valuesByDay: [Int: Double] = [:]
+        for record in records {
+            guard let day = dateOrdinal(record.date), day >= firstDay, day < targetDay,
+                  let value = fieldValue(record, field: field), value.isFinite else { continue }
+            valuesByDay[day] = value
+        }
+        let values = Array(valuesByDay.values)
+        guard values.count >= minimumBaselineSamples,
+              let center = HealthStatistics.median(values),
+              let mad = HealthStatistics.medianAbsoluteDeviation(values) else { return nil }
+        let proposedScale = madConsistencyScale * mad
+        let canScore = mad > 0 && proposedScale.isFinite
+        return PersonalBaseline(
+            field: field.rawValue,
+            targetDate: date,
+            windowDays: baselineWindowDays,
+            sampleCount: values.count,
+            median: center,
+            mad: mad,
+            scale: canScore ? proposedScale : nil,
+            canScore: canScore
+        )
+    }
+
+    static func describeBaselineDeviation(value: Double?, baseline: PersonalBaseline?) -> String {
+        guard let value, value.isFinite, let baseline else {
+            return "Personal baseline comparison unavailable."
+        }
+        if let zScore = baselineRobustZ(value: value, baseline: baseline) {
+            if zScore > 1 { return "Above your recent personal baseline." }
+            if zScore < -1 { return "Below your recent personal baseline." }
+            return "Near your recent personal baseline."
+        }
+        if value > baseline.median { return "Above your recent personal baseline." }
+        if value < baseline.median { return "Below your recent personal baseline." }
+        return "Near your recent personal baseline."
+    }
+
+    private static func calibrationDays(_ records: [HealthSummary], targetDate: String) -> Int {
+        guard let targetDay = dateOrdinal(targetDate) else { return 0 }
+        let firstDay = targetDay - baselineWindowDays
+        let days = Set(records.compactMap { record -> Int? in
+            guard let day = dateOrdinal(record.date), day >= firstDay, day < targetDay else { return nil }
+            return day
+        })
+        return min(days.count, baselineWindowDays)
+    }
+
+    private static func heartComponent(
+        value: Double?,
+        baseline: PersonalBaseline?,
+        direction: Double,
+        weight: Double
+    ) -> RecoveryHeartComponent {
+        let zScore = value.flatMap { baselineRobustZ(value: $0, baseline: baseline) }
+        return RecoveryHeartComponent(
+            weight: weight,
+            value: value?.isFinite == true ? value : nil,
+            baseline: baseline,
+            robustZ: zScore,
+            points: zScore.map { round10(clamp(50 + direction * 20 * $0, minimum: 0, maximum: 100)) },
+            description: describeBaselineDeviation(value: value, baseline: baseline)
+        )
+    }
+
+    private static func heartTrend(
+        record: HealthSummary,
+        history: [HealthSummary],
+        field: BaselineField
+    ) -> RecoveryHeartTrend {
+        let value = fieldValue(record, field: field)
+        let baseline = personalBaseline(records: history, field: field, date: record.date)
+        return RecoveryHeartTrend(
+            value: value,
+            baseline: baseline,
+            points: nil,
+            description: describeBaselineDeviation(value: value, baseline: baseline)
+        )
+    }
+
+    private static func activityComponent(record: HealthSummary, history: [HealthSummary]) -> RecoveryActivityComponent {
+        let date = validDate(record.date) ? record.date : nil
+        let exercise = activityMetric(record: record, history: history, field: .exerciseMinutes, date: date)
+        let energy = activityMetric(record: record, history: history, field: .activeEnergy, date: date)
+        let deviations = [exercise, energy].compactMap { $0.available ? $0.nonnegativeDeviation : nil }
+        let loadDeviation = deviations.isEmpty ? nil : deviations.reduce(0, +) / Double(deviations.count)
+        return RecoveryActivityComponent(
+            weight: 15,
+            date: date,
+            points: loadDeviation.map { round10(clamp(75 - 20 * $0, minimum: 25, maximum: 75)) },
+            loadDeviation: loadDeviation.map(round10),
+            metrics: RecoveryActivityMetrics(exerciseMinutes: exercise, activeEnergy: energy)
+        )
+    }
+
+    private static func activityMetric(
+        record: HealthSummary,
+        history: [HealthSummary],
+        field: BaselineField,
+        date: String?
+    ) -> RecoveryActivityMetric {
+        let value = fieldValue(record, field: field)
+        let baseline = date.flatMap { personalBaseline(records: history, field: field, date: $0) }
+        let zScore = value.flatMap { baselineRobustZ(value: $0, baseline: baseline) }
+        let deviation = zScore.map { round10(max($0, 0)) }
+        return RecoveryActivityMetric(
+            value: value,
+            baseline: baseline,
+            robustZ: zScore,
+            nonnegativeDeviation: deviation,
+            available: zScore != nil
+        )
+    }
+
+    private static func unavailableHeartComponent(weight: Double) -> RecoveryHeartComponent {
+        RecoveryHeartComponent(
+            weight: weight,
+            value: nil,
+            baseline: nil,
+            robustZ: nil,
+            points: nil,
+            description: "Personal baseline comparison unavailable."
+        )
+    }
+
+    private static func unavailableActivityComponent(date: String?) -> RecoveryActivityComponent {
+        let metric = RecoveryActivityMetric(
+            value: nil,
+            baseline: nil,
+            robustZ: nil,
+            nonnegativeDeviation: nil,
+            available: false
+        )
+        return RecoveryActivityComponent(
+            weight: 15,
+            date: date,
+            points: nil,
+            loadDeviation: nil,
+            metrics: RecoveryActivityMetrics(exerciseMinutes: metric, activeEnergy: metric)
+        )
+    }
+
+    private static func baselineRobustZ(value: Double, baseline: PersonalBaseline?) -> Double? {
+        guard value.isFinite, let baseline, baseline.canScore,
+              let scale = baseline.scale, scale > 0, scale.isFinite, baseline.mad > 0 else { return nil }
+        let standardized = (value - baseline.median) / baseline.mad
+        guard let sharedZ = HealthStatistics.robustZScore(standardized, values: [-1, 0, 1]),
+              let sharedUnit = HealthStatistics.robustZScore(1, values: [-1, 0, 1]) else { return nil }
+        // Recovery's oracle specifies the rounded 1.4826 MAD scale.
+        let result = sharedZ / sharedUnit / madConsistencyScale
+        return result.isFinite ? round10(result) : nil
+    }
+
+    private static func fieldValue(_ record: HealthSummary, field: BaselineField) -> Double? {
+        switch field {
+        case .heartRateVariabilitySDNN:
+            return record.heartRateVariabilitySDNN
+        case .restingHeartRate:
+            return record.restingHeartRate.map(Double.init)
+        case .averageHeartRate:
+            return record.averageHeartRate.map(Double.init)
+        case .sleepingHeartRate:
+            return record.sleepingHeartRate.map(Double.init)
+        case .exerciseMinutes:
+            return record.exerciseMinutes > 0 ? Double(record.exerciseMinutes) : nil
+        case .activeEnergy:
+            return record.activeEnergy > 0 ? Double(record.activeEnergy) : nil
+        }
+    }
+
+    private static func confidenceLabel(_ score: Double) -> String {
+        if score < 60 { return "Low" }
+        if score < 85 { return "Medium" }
+        return "High"
+    }
+
+    private static func clamp(_ value: Double, minimum: Double, maximum: Double) -> Double {
+        min(maximum, max(minimum, value))
+    }
+
+    fileprivate static func dateOrdinal(_ value: String) -> Int? {
+        guard value.count == 10 else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let pieces = value.split(separator: "-")
+        guard pieces.count == 3,
+              let year = Int(pieces[0]), let month = Int(pieces[1]), let day = Int(pieces[2]),
+              let date = calendar.date(from: DateComponents(year: year, month: month, day: day)),
+              calendar.dateComponents([.year, .month, .day], from: date) == DateComponents(year: year, month: month, day: day) else {
+            return nil
+        }
+        return Int(date.timeIntervalSince1970 / 86_400)
+    }
+
+    private static func validDate(_ value: String) -> Bool {
+        dateOrdinal(value) != nil
+    }
+
+    fileprivate static func round10(_ value: Double) -> Double {
+        (value * 1e10).rounded() / 1e10
+    }
+}
+
+enum HabitHealthAnalyzer {
+    private struct Definition {
+        let id: String
+        let xMetric: String
+        let yMetric: String
+        let alignment: String
+        let method: String
+    }
+
+    private static let definitions = [
+        Definition(
+            id: "prior-night-sleep-score-completion",
+            xMetric: "That night's Sleep Score",
+            yMetric: "Same-day quest completion",
+            alignment: "Sleep is assigned from episode start using the 08:00 cutoff and paired with quest completion on that attributed day.",
+            method: "Spearman rho with a deterministic 1,000-iteration bootstrap confidence interval."
+        ),
+        Definition(
+            id: "sleep-duration-completion",
+            xMetric: "That night's sleep duration",
+            yMetric: "Same-day quest completion",
+            alignment: "Sleep duration and quest completion are paired on the same attributed sleep day.",
+            method: "Spearman rho with a deterministic 1,000-iteration bootstrap confidence interval."
+        ),
+        Definition(
+            id: "sleep-regularity-completion",
+            xMetric: "That night's sleep regularity",
+            yMetric: "Same-day quest completion",
+            alignment: "Sleep regularity and quest completion are paired on the same attributed sleep day.",
+            method: "Spearman rho with a deterministic 1,000-iteration bootstrap confidence interval."
+        ),
+        Definition(
+            id: "exercise-next-sleep-score",
+            xMetric: "Exercise minutes",
+            yMetric: "That night's Sleep Score",
+            alignment: "Exercise and Sleep Score are paired on the same attributed sleep day.",
+            method: "Spearman rho with a deterministic 1,000-iteration bootstrap confidence interval."
+        ),
+        Definition(
+            id: "quest-completion-next-bedtime-consistency",
+            xMetric: "Quest completion",
+            yMetric: "That night's bedtime consistency",
+            alignment: "Quest completion and bedtime consistency are paired on the same attributed sleep day.",
+            method: "Bedtime consistency is circular local-clock distance from the circular mean bedtime; association uses Spearman rho with a deterministic 1,000-iteration bootstrap confidence interval."
+        )
+    ]
+
+    static func analyze(
+        healthRecords: [HealthSummary],
+        entries: [HabitEntry],
+        startDate: String,
+        endDate: String,
+        sleepTargetMinutes: Int = 480
+    ) -> HabitHealthAnalysis {
+        let pairSets = buildPairSets(
+            healthRecords: healthRecords,
+            entries: entries,
+            startDate: startDate,
+            endDate: endDate,
+            sleepTargetMinutes: sleepTargetMinutes
+        )
+        return HabitHealthAnalysis(relationships: definitions.enumerated().map { index, definition in
+            relationship(definition, rows: pairSets[definition.id] ?? [], seed: UInt32(index + 1))
+        })
+    }
+
+    static func buildPairSets(
+        healthRecords: [HealthSummary],
+        entries: [HabitEntry],
+        startDate: String,
+        endDate: String,
+        sleepTargetMinutes: Int = 480
+    ) -> [String: [HabitHealthPair]] {
+        let records = healthRecords
+            .filter { RecoveryCalculator.dateOrdinal($0.date) != nil }
+            .sorted { $0.date < $1.date }
+        guard let firstDay = RecoveryCalculator.dateOrdinal(startDate),
+              let lastDay = RecoveryCalculator.dateOrdinal(endDate) else {
+            return Dictionary(uniqueKeysWithValues: definitions.map { ($0.id, []) })
+        }
+        let inRange: (String) -> Bool = { date in
+            guard let day = RecoveryCalculator.dateOrdinal(date) else { return false }
+            return day >= firstDay && day <= lastDay
+        }
+        var entryByDate: [String: HabitEntry] = [:]
+        for entry in entries where RecoveryCalculator.dateOrdinal(entry.date) != nil {
+            entryByDate[entry.date] = entry
+        }
+        var scoreByDate: [String: SleepScoreResult] = [:]
+        for record in records {
+            scoreByDate[record.date] = SleepScoreCalculator.compute(
+                record: record,
+                history: records,
+                sleepTargetMinutes: sleepTargetMinutes
+            )
+        }
+        let consistency = bedtimeConsistency(records.filter { inRange($0.date) })
+        let sameDatePairs: ((HealthSummary, SleepScoreResult) -> Double?) -> [HabitHealthPair] = { metric in
+            records.compactMap { record in
+                guard inRange(record.date), let score = scoreByDate[record.date] else { return nil }
+                return pair(date: record.date, x: metric(record, score), y: completionScore(entryByDate[record.date]))
+            }
+        }
+        let exercisePairs = records.compactMap { record -> HabitHealthPair? in
+            guard inRange(record.date) else { return nil }
+            let exercise = record.exerciseMinutes > 0 ? Double(record.exerciseMinutes) : nil
+            return pair(date: record.date, x: exercise, y: scoreByDate[record.date]?.score.map(Double.init))
+        }
+        let bedtimePairs = entries.compactMap { entry -> HabitHealthPair? in
+            guard inRange(entry.date) else { return nil }
+            return pair(date: entry.date, x: completionScore(entry), y: consistency[entry.date])
+        }
+        return [
+            "prior-night-sleep-score-completion": sameDatePairs { _, score in score.score.map(Double.init) },
+            "sleep-duration-completion": sameDatePairs { record, _ in totalSleepMinutes(record) },
+            "sleep-regularity-completion": sameDatePairs { record, score in
+                totalSleepMinutes(record) == nil ? nil : score.components.regularity.sri
+            },
+            "exercise-next-sleep-score": exercisePairs,
+            "quest-completion-next-bedtime-consistency": bedtimePairs
+        ]
+    }
+
+    private static func relationship(
+        _ definition: Definition,
+        rows: [HabitHealthPair],
+        seed: UInt32
+    ) -> HabitHealthRelationship {
+        guard rows.count >= 28 else { return unavailable(definition, rows: rows) }
+        let pairs = rows.map { ($0.x, $0.y) }
+        guard let rho = HealthStatistics.spearmanCorrelation(pairs.map(\.0), pairs.map(\.1)),
+              let interval = HealthStatistics.bootstrapSpearman(pairs, iterations: 1_000, seed: seed),
+              interval.low > 0 || interval.high < 0 else {
+            return unavailable(definition, rows: rows)
+        }
+        return HabitHealthRelationship(
+            id: definition.id,
+            xMetric: definition.xMetric,
+            yMetric: definition.yMetric,
+            alignment: definition.alignment,
+            method: definition.method,
+            sampleCount: rows.count,
+            rho: RecoveryCalculator.round10(rho),
+            confidenceInterval: .init(
+                low: RecoveryCalculator.round10(interval.low),
+                high: RecoveryCalculator.round10(interval.high)
+            ),
+            message: "\(definition.xMetric) was associated with \(definition.yMetric) across \(rows.count) paired dates.",
+            supportingDates: rows.map(\.date)
+        )
+    }
+
+    private static func unavailable(_ definition: Definition, rows: [HabitHealthPair]) -> HabitHealthRelationship {
+        HabitHealthRelationship(
+            id: definition.id,
+            xMetric: definition.xMetric,
+            yMetric: definition.yMetric,
+            alignment: definition.alignment,
+            method: definition.method,
+            sampleCount: rows.count,
+            rho: nil,
+            confidenceInterval: nil,
+            message: "No clear pattern yet.",
+            supportingDates: rows.map(\.date)
+        )
+    }
+
+    private static func pair(date: String, x: Double?, y: Double?) -> HabitHealthPair? {
+        guard let x, let y, x.isFinite, y.isFinite else { return nil }
+        return HabitHealthPair(date: date, x: x, y: y)
+    }
+
+    private static func completionScore(_ entry: HabitEntry?) -> Double? {
+        guard let entry else { return nil }
+        let active = Set(entry.activeHabitIDs)
+        guard !active.isEmpty else { return nil }
+        let completed = Set(entry.completedHabitIDs.filter(active.contains))
+        return 100 * Double(completed.count) / Double(active.count)
+    }
+
+    private static func bedtimeConsistency(_ records: [HealthSummary]) -> [String: Double] {
+        let bedtimes = records.compactMap { record -> (String, Double)? in
+            localClockMinutes(record.sleepStart).map { (record.date, $0) }
+        }
+        guard !bedtimes.isEmpty else { return [:] }
+        let radians = bedtimes.map { 2 * Double.pi * $0.1 / 1_440 }
+        let sine = radians.reduce(0) { $0 + sin($1) } / Double(radians.count)
+        let cosine = radians.reduce(0) { $0 + cos($1) } / Double(radians.count)
+        guard abs(sine) >= Double.ulpOfOne || abs(cosine) >= Double.ulpOfOne else { return [:] }
+        let centerRadians = atan2(sine, cosine)
+        let center = ((centerRadians * 1_440 / (2 * Double.pi)) + 1_440).truncatingRemainder(dividingBy: 1_440)
+        return Dictionary(bedtimes.map { date, minutes in
+            let difference = abs(minutes - center)
+            let circularDistance = min(difference, 1_440 - difference)
+            return (date, RecoveryCalculator.round10(100 * (1 - circularDistance / 720)))
+        }, uniquingKeysWith: { _, last in last })
+    }
+
+    private static func localClockMinutes(_ timestamp: String?) -> Double? {
+        guard let timestamp else { return nil }
+        let pattern = #"T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$"#
+        guard let expression = try? NSRegularExpression(pattern: pattern),
+              let match = expression.firstMatch(
+                in: timestamp,
+                range: NSRange(timestamp.startIndex..., in: timestamp)
+              ),
+              let hourRange = Range(match.range(at: 1), in: timestamp),
+              let minuteRange = Range(match.range(at: 2), in: timestamp),
+              let hour = Int(timestamp[hourRange]), let minute = Int(timestamp[minuteRange]),
+              hour <= 23, minute <= 59 else { return nil }
+        return Double(hour * 60 + minute)
+    }
+
+    private static func totalSleepMinutes(_ record: HealthSummary) -> Double? {
+        if record.sleepMinutes > 0 { return Double(record.sleepMinutes) }
+        if let main = record.mainSleepMinutes, main > 0 {
+            return Double(main + max(record.napMinutes ?? 0, 0))
+        }
+        return nil
+    }
+}

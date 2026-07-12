@@ -165,6 +165,272 @@ final class DashboardDomainTests: XCTestCase {
         XCTAssertEqual(firstResult.components.duration.points, secondResult.components.duration.points)
         XCTAssertNotEqual(firstResult.analysis.stages.current.core.percentage, secondResult.analysis.stages.current.core.percentage)
     }
+
+    func testRecoveryAndGamificationParityFixture() throws {
+        let fixture = try ParityFixture.load()
+
+        for item in fixture.recovery {
+            let result = RecoveryCalculator.compute(
+                record: item.record.healthSummary,
+                history: item.history.map(\.healthSummary),
+                sleepScore: item.sleepScore.score
+            )
+            XCTAssertEqual(result.status.rawValue, item.expected.status, item.id)
+            XCTAssertEqual(result.daysCollected, item.expected.daysCollected, item.id)
+            XCTAssertEqual(result.daysRequired, item.expected.daysRequired, item.id)
+            assertOptionalDouble(result.score, item.expected.score, item.id)
+            XCTAssertEqual(result.availableWeight, item.expected.availableWeight, accuracy: 1e-10, item.id)
+            XCTAssertEqual(result.baselineMaturity, item.expected.baselineMaturity, accuracy: 1e-10, item.id)
+            assertOptionalDouble(result.confidence.score, item.expected.confidence.score, item.id)
+            XCTAssertEqual(result.confidence.label, item.expected.confidence.label, item.id)
+        }
+
+        for item in fixture.gamification {
+            XCTAssertEqual(
+                Gamification.progress(habits: item.habits, entries: item.entries, through: item.date),
+                item.expectedProgress,
+                item.id
+            )
+            if let habitID = item.habitId, let expected = item.expectedStreak {
+                XCTAssertEqual(
+                    Gamification.streak(entries: item.entries, habitID: habitID, through: item.date),
+                    .init(current: expected.current, best: expected.best),
+                    item.id
+                )
+            }
+        }
+    }
+
+    func testPersonalBaselineRequiresFourteenDistinctPriorDatesAndGuardsZeroMAD() throws {
+        let target = "2026-07-30"
+        let fourteen = makeHealthHistory(targetDate: target, count: 14) { index, date in
+            health(date: date, restingHeartRate: 60 + index)
+        }
+        let baseline = try XCTUnwrap(RecoveryCalculator.personalBaseline(
+            records: fourteen,
+            field: .restingHeartRate,
+            date: target
+        ))
+        XCTAssertEqual(baseline.sampleCount, 14)
+        XCTAssertTrue(baseline.canScore)
+
+        let thirteenWithDuplicate = Array(fourteen.dropFirst()) + [health(date: fourteen[1].date, restingHeartRate: 99)]
+        XCTAssertNil(RecoveryCalculator.personalBaseline(
+            records: thirteenWithDuplicate,
+            field: .restingHeartRate,
+            date: target
+        ))
+
+        let flat = makeHealthHistory(targetDate: target, count: 28) { _, date in
+            health(date: date, restingHeartRate: 64)
+        }
+        let flatBaseline = try XCTUnwrap(RecoveryCalculator.personalBaseline(
+            records: flat,
+            field: .restingHeartRate,
+            date: target
+        ))
+        XCTAssertEqual(flatBaseline.mad, 0)
+        XCTAssertNil(flatBaseline.scale)
+        XCTAssertFalse(flatBaseline.canScore)
+        XCTAssertEqual(
+            RecoveryCalculator.describeBaselineDeviation(value: 64, baseline: flatBaseline),
+            "Near your recent personal baseline."
+        )
+    }
+
+    func testRecoveryUsesExactCalendarWindowAndRenormalizesMissingComponents() {
+        let target = "2024-03-01"
+        var history = makeHealthHistory(targetDate: target, count: 27) { index, date in
+            health(
+                date: date,
+                exerciseMinutes: 20 + index,
+                activeEnergy: 300 + index * 10,
+                restingHeartRate: 55 + index,
+                heartRateVariability: 42 + Double(index)
+            )
+        }
+        history.append(health(date: "2024-02-01"))
+        let record = health(date: target, restingHeartRate: 63)
+
+        XCTAssertEqual(
+            RecoveryCalculator.compute(record: record, history: history, sleepScore: 80).status,
+            .calibrating
+        )
+
+        history.append(health(date: "2024-02-02"))
+        let ready = RecoveryCalculator.compute(record: record, history: history, sleepScore: 80)
+        XCTAssertEqual(ready.status, .ready)
+        XCTAssertNil(ready.components.heartRateVariability.points)
+        XCTAssertNil(ready.components.previousDayActivity.points)
+        XCTAssertEqual(ready.availableWeight, 65)
+        XCTAssertNotEqual(ready.score, 0)
+        XCTAssertEqual(ready.disclaimer, "Recovery Context is a wellness estimate, not a medical assessment.")
+    }
+
+    func testRecoveryUsesPreviousDayActivityValuesWithoutFabricatingMissingPoints() throws {
+        let target = "2026-07-30"
+        let history = makeHealthHistory(targetDate: target, count: 28) { index, date in
+            health(
+                date: date,
+                exerciseMinutes: 20 + index,
+                activeEnergy: 300 + index * 10,
+                restingHeartRate: 55 + index,
+                heartRateVariability: 42 + Double(index)
+            )
+        }
+        let record = health(
+            date: target,
+            exerciseMinutes: 33 + Int((1.4826 * 7).rounded()),
+            restingHeartRate: 63,
+            heartRateVariability: 56
+        )
+        let result = RecoveryCalculator.compute(record: record, history: history, sleepScore: 80)
+        let activity = result.components.previousDayActivity
+
+        XCTAssertEqual(activity.date, target)
+        XCTAssertTrue(activity.metrics.exerciseMinutes.available)
+        XCTAssertFalse(activity.metrics.activeEnergy.available)
+        XCTAssertNotNil(activity.points)
+        XCTAssertNil(activity.metrics.activeEnergy.value)
+    }
+
+    func testHabitHealthPairSetsUseSameAttributedDateAndDeduplicateCompletionIDs() throws {
+        let records = [
+            health(date: "2026-07-09", sleepMinutes: 480, exerciseMinutes: 42, sleepStart: "2026-07-09T23:50:00+08:00", sleepEnd: "2026-07-10T07:00:00+08:00", longAwakenings: 0),
+            health(date: "2026-07-10", sleepMinutes: 480, exerciseMinutes: 7, sleepStart: "2026-07-11T00:10:00+08:00", sleepEnd: "2026-07-11T07:00:00+08:00", longAwakenings: 0)
+        ]
+        let entries = [HabitEntry(
+            date: "2026-07-09",
+            completedHabitIDs: ["walk", "walk", "unknown"],
+            activeHabitIDs: ["walk", "read", "walk"]
+        )]
+
+        let pairs = HabitHealthAnalyzer.buildPairSets(
+            healthRecords: records,
+            entries: entries,
+            startDate: "2026-07-09",
+            endDate: "2026-07-10"
+        )
+        XCTAssertEqual(pairs["exercise-next-sleep-score"], [
+            .init(date: "2026-07-09", x: 42, y: 100),
+            .init(date: "2026-07-10", x: 7, y: 100)
+        ])
+        let bedtime = try XCTUnwrap(pairs["quest-completion-next-bedtime-consistency"]?.first)
+        XCTAssertEqual(bedtime.date, "2026-07-09")
+        XCTAssertEqual(bedtime.x, 50)
+        XCTAssertGreaterThan(bedtime.y, 95)
+    }
+
+    func testHabitHealthAnalysisIsDeterministicDescriptiveAndNullable() {
+        let target = "2026-07-30"
+        let records = makeHealthHistory(targetDate: "2026-07-31", count: 28) { index, date in
+            health(date: date, sleepMinutes: 420 + index * 2, exerciseMinutes: index, longAwakenings: 0)
+        }
+        let activeIDs = (0..<28).map { "habit-\($0)" }
+        let entries = records.enumerated().map { index, record in
+            HabitEntry(
+                date: record.date,
+                completedHabitIDs: Array(activeIDs.prefix(index + 1)),
+                activeHabitIDs: activeIDs
+            )
+        }
+        let first = HabitHealthAnalyzer.analyze(
+            healthRecords: records,
+            entries: entries,
+            startDate: records[0].date,
+            endDate: target
+        )
+        let second = HabitHealthAnalyzer.analyze(
+            healthRecords: records,
+            entries: entries,
+            startDate: records[0].date,
+            endDate: target
+        )
+
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(first.relationships.count, 5)
+        XCTAssertTrue(first.relationships.allSatisfy { !$0.message.lowercased().contains("cause") })
+        let duration = first.relationships.first { $0.id == "sleep-duration-completion" }
+        XCTAssertEqual(duration?.sampleCount, 28)
+        XCTAssertEqual(duration?.rho, 1)
+        XCTAssertNotNil(duration?.confidenceInterval)
+        XCTAssertTrue(duration?.message.contains("was associated with") == true)
+
+        let constantEntries = records.map {
+            HabitEntry(date: $0.date, completedHabitIDs: ["walk"], activeHabitIDs: ["walk"])
+        }
+        let unavailable = HabitHealthAnalyzer.analyze(
+            healthRecords: records,
+            entries: constantEntries,
+            startDate: records[0].date,
+            endDate: target
+        )
+        XCTAssertTrue(unavailable.relationships.allSatisfy {
+            $0.message == "No clear pattern yet." && $0.rho == nil && $0.confidenceInterval == nil
+        })
+    }
+
+    func testRecoveryResultCodableRoundTripRetainsTypedComponentAndTrendFields() throws {
+        let target = "2026-07-30"
+        let history = makeHealthHistory(targetDate: target, count: 28) { index, date in
+            health(
+                date: date,
+                exerciseMinutes: 20 + index,
+                activeEnergy: 300 + index * 10,
+                restingHeartRate: 55 + index,
+                averageHeartRate: 68 + index,
+                sleepingHeartRate: 49 + index,
+                heartRateVariability: 42 + Double(index)
+            )
+        }
+        let result = RecoveryCalculator.compute(
+            record: health(
+                date: target,
+                exerciseMinutes: 33,
+                activeEnergy: 430,
+                restingHeartRate: 63,
+                averageHeartRate: 76,
+                sleepingHeartRate: 57,
+                heartRateVariability: 55.5 + 1.4826 * 7
+            ),
+            history: history,
+            sleepScore: 82
+        )
+
+        let decoded = try JSONDecoder().decode(RecoveryResult.self, from: JSONEncoder().encode(result))
+        XCTAssertEqual(decoded, result)
+        XCTAssertEqual(decoded.components.sleep.weight, 50)
+        XCTAssertEqual(decoded.components.heartRateVariability.baseline?.field, "heartRateVariabilitySDNN")
+        XCTAssertEqual(decoded.components.heartRateVariability.robustZ, 1)
+        XCTAssertEqual(decoded.components.heartRateVariability.points, 70)
+        XCTAssertEqual(decoded.components.restingHeartRate.description.contains("personal baseline"), true)
+        XCTAssertEqual(decoded.components.previousDayActivity.metrics.exerciseMinutes.available, true)
+        XCTAssertNil(decoded.heartTrends.averageHeartRate.points)
+        XCTAssertNil(decoded.heartTrends.sleepingHeartRate.points)
+    }
+
+    func testGamificationHandlesBoundariesUnknownIDsDuplicateDatesAndActiveDayStreaks() {
+        XCTAssertEqual(Gamification.progress(totalXP: 5_999).rank, "Newcomer")
+        XCTAssertEqual(Gamification.progress(totalXP: 6_000).rank, "Steady Pathfinder")
+        XCTAssertEqual(Gamification.progress(totalXP: 13_500).rank, "Guild Keeper")
+        XCTAssertEqual(Gamification.progress(totalXP: 21_000).rank, "Master of Rhythm")
+
+        let habit = Habit(id: "walk", name: "Walk", category: "Movement", active: false, createdAt: .distantPast, archivedAt: .now)
+        let entries = [
+            HabitEntry(date: "2024-02-28", completedHabitIDs: ["walk", "walk", "unknown"], activeHabitIDs: ["walk", "walk"]),
+            HabitEntry(date: "2024-02-28", completedHabitIDs: ["walk"], activeHabitIDs: ["walk"]),
+            HabitEntry(date: "2024-02-29", completedHabitIDs: ["walk"], activeHabitIDs: ["walk"]),
+            HabitEntry(date: "2024-03-01", completedHabitIDs: ["walk"], activeHabitIDs: ["walk"]),
+            HabitEntry(date: "2024-03-02", completedHabitIDs: ["walk"], activeHabitIDs: []),
+            HabitEntry(date: "2024-03-03", completedHabitIDs: ["walk"], activeHabitIDs: ["walk"]),
+            HabitEntry(date: "2024-03-04", completedHabitIDs: ["walk"], activeHabitIDs: ["walk"])
+        ]
+
+        XCTAssertEqual(Gamification.progress(habits: [habit], entries: entries, through: "2024-02-28").totalXP, 50)
+        XCTAssertEqual(Gamification.streak(entries: entries, habitID: "walk", through: "2024-03-03"), .init(current: 1, best: 3))
+        XCTAssertEqual(Gamification.streak(entries: entries, habitID: "walk", through: "2024-03-02"), .init(current: 0, best: 3))
+        XCTAssertEqual(Gamification.streak(entries: entries, habitID: "walk", through: "2024-02-30"), .init(current: 0, best: 0))
+    }
 }
 
 private func assertOptionalDouble(
@@ -182,6 +448,63 @@ private func assertOptionalDouble(
     default:
         XCTFail("Optional mismatch: actual=\(String(describing: actual)), expected=\(String(describing: expected))", file: file, line: line)
     }
+}
+
+private func makeHealthHistory(
+    targetDate: String,
+    count: Int,
+    make: (Int, String) -> HealthSummary
+) -> [HealthSummary] {
+    let calendar = Calendar(identifier: .gregorian)
+    let formatter = DateFormatter()
+    formatter.calendar = calendar
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "yyyy-MM-dd"
+    let target = formatter.date(from: targetDate)!
+    return (0..<count).map { index in
+        let date = calendar.date(byAdding: .day, value: index - count, to: target)!
+        return make(index, formatter.string(from: date))
+    }
+}
+
+private func health(
+    date: String,
+    sleepMinutes: Int? = nil,
+    exerciseMinutes: Int? = nil,
+    activeEnergy: Int? = nil,
+    restingHeartRate: Int? = nil,
+    averageHeartRate: Int? = nil,
+    sleepingHeartRate: Int? = nil,
+    heartRateVariability: Double? = nil,
+    sleepStart: String? = nil,
+    sleepEnd: String? = nil,
+    longAwakenings: Int? = nil
+) -> HealthSummary {
+    HealthSummary(
+        date: date,
+        sleepMinutes: sleepMinutes ?? 0,
+        mainSleepMinutes: sleepMinutes,
+        napMinutes: nil,
+        inBedMinutes: nil,
+        awakeMinutes: sleepMinutes == nil ? nil : 0,
+        coreSleepMinutes: nil,
+        deepSleepMinutes: nil,
+        remSleepMinutes: nil,
+        unspecifiedSleepMinutes: nil,
+        sleepStart: sleepStart,
+        sleepEnd: sleepEnd,
+        longAwakenings: longAwakenings,
+        sleepSegments: nil,
+        steps: 0,
+        exerciseMinutes: exerciseMinutes ?? 0,
+        activeEnergy: activeEnergy ?? 0,
+        restingHeartRate: restingHeartRate,
+        averageHeartRate: averageHeartRate,
+        sleepingHeartRate: sleepingHeartRate,
+        heartRateVariabilitySDNN: heartRateVariability,
+        source: "unit-test"
+    )
 }
 
 private struct ParityFixture: Decodable {
