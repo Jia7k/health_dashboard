@@ -31,8 +31,8 @@
 		2B1010192C41000100000001 /* HabitHealthSync.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HabitHealthSync.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		2B10101A2C41000100000001 /* SleepWindowAnalyzer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleepWindowAnalyzer.swift; sourceTree = "<group>"; };
 		2B10101B2C41000100000001 /* DashboardDomain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardDomain.swift; sourceTree = "<group>"; };
-		2B10101C2C41000100000001 /* DashboardDomainTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HabitHealthSyncTests/DashboardDomainTests.swift; sourceTree = "<group>"; };
-		2B10101D2C41000100000001 /* DashboardSmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HabitHealthSyncUITests/DashboardSmokeTests.swift; sourceTree = "<group>"; };
+		2B10101C2C41000100000001 /* DashboardDomainTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardDomainTests.swift; sourceTree = "<group>"; };
+		2B10101D2C41000100000001 /* DashboardSmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardSmokeTests.swift; sourceTree = "<group>"; };
 		2B10101E2C41000100000001 /* HabitHealthSyncTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HabitHealthSyncTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		2B10101F2C41000100000001 /* HabitHealthSyncUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HabitHealthSyncUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
