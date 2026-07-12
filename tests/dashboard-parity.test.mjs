@@ -31,8 +31,9 @@ test("dashboard parity fixture remains the behavior oracle", async () => {
     "full-board-xp",
     "archived-streak"
   ].sort();
+  assert.equal(caseIds.length, expectedCaseIds.length);
   assert.equal(new Set(caseIds).size, 9);
-  assert.deepEqual([...new Set(caseIds)].sort(), expectedCaseIds);
+  assert.deepEqual([...caseIds].sort(), expectedCaseIds);
 
   for (const item of fixture.statistics) {
     assert.deepEqual(projectHealthRecords(item.records).map(selectProjectedRecord), item.expected, item.id);
