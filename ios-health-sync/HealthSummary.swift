@@ -1,12 +1,12 @@
 import Foundation
 
-struct SleepSegment: Codable, Equatable {
+struct SleepSegment: Codable, Equatable, Sendable {
     let start: String
     let end: String
     let stage: String
 }
 
-struct HealthSummary: Codable, Identifiable {
+struct HealthSummary: Codable, Identifiable, Equatable, Sendable {
     let date: String
     let sleepMinutes: Int
     let mainSleepMinutes: Int?
@@ -33,11 +33,11 @@ struct HealthSummary: Codable, Identifiable {
     var id: String { date }
 }
 
-struct HealthImportPayload: Codable {
+struct HealthImportPayload: Codable, Sendable {
     let records: [HealthSummary]
 }
 
-struct HealthImportResponse: Codable {
+struct HealthImportResponse: Codable, Sendable {
     let imported: Int
     let records: [HealthSummary]
 }

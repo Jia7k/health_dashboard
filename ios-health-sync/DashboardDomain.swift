@@ -34,6 +34,12 @@ struct HabitEntry: Codable, Equatable, Sendable {
     let date: String
     var completedHabitIDs: [String]
     var activeHabitIDs: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case date
+        case completedHabitIDs = "completedHabitIds"
+        case activeHabitIDs = "activeHabitIds"
+    }
 }
 
 struct DashboardProgress: Codable, Equatable, Sendable {

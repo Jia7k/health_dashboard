@@ -23,4 +23,382 @@ final class DashboardDomainTests: XCTestCase {
         XCTAssertEqual(SleepRecordAttribution.attributedDate(targetDate: target, sleepStart: cutoff, calendar: calendar), priorDay)
         XCTAssertEqual(SleepRecordAttribution.attributedDate(targetDate: target, sleepStart: afterCutoff, calendar: calendar), target)
     }
+
+    func testHealthStatisticsMatchNodeVectors() throws {
+        XCTAssertNil(HealthStatistics.median([]))
+        XCTAssertEqual(HealthStatistics.median([3, .nan, 1, 2]), 2)
+        XCTAssertEqual(HealthStatistics.median([1, 2, 3, 4]), 2.5)
+        XCTAssertEqual(HealthStatistics.median([Double.greatestFiniteMagnitude, Double.greatestFiniteMagnitude]), Double.greatestFiniteMagnitude)
+        XCTAssertEqual(HealthStatistics.medianAbsoluteDeviation([1, 2, 2, 4, 6]), 1)
+        XCTAssertEqual(try XCTUnwrap(HealthStatistics.robustZScore(6, values: [1, 2, 2, 4, 6])), 2.6979590007843268, accuracy: 1e-12)
+        XCTAssertNil(HealthStatistics.robustZScore(3, values: [3, 3, 3]))
+
+        XCTAssertEqual(HealthStatistics.averageRanks([10, 20, 20, 40]), [1, 2.5, 2.5, 4])
+        XCTAssertEqual(try XCTUnwrap(HealthStatistics.spearmanCorrelation([1, 2, 3, 4], [4, 3, 2, 1])), -1, accuracy: 1e-12)
+        XCTAssertNil(HealthStatistics.spearmanCorrelation([1], [1]))
+
+        let pairs = [1, 3, 2, 5, 4, 7, 6, 9, 8, 10, 12, 11]
+            .enumerated().map { (Double($0.offset + 1), Double($0.element)) }
+        let interval = try XCTUnwrap(HealthStatistics.bootstrapSpearman(pairs, iterations: 1_000, seed: 7))
+        XCTAssertEqual(interval.low, 0.8181818181818182, accuracy: 1e-12)
+        XCTAssertEqual(interval.high, 1, accuracy: 1e-12)
+    }
+
+    func testSleepScoreParityFixture() throws {
+        let fixture = try ParityFixture.load()
+        XCTAssertEqual(fixture.statistics.count, 1)
+        XCTAssertEqual(fixture.recovery.count, 2)
+        XCTAssertEqual(fixture.gamification.count, 2)
+        XCTAssertEqual(fixture.sleepScores.map(\.id), [
+            "duration-only", "missing-duration", "partial-continuity", "regularity-midnight"
+        ])
+
+        for item in fixture.sleepScores {
+            let result = SleepScoreCalculator.compute(
+                record: item.record?.healthSummary,
+                history: item.history.map(\.healthSummary),
+                sleepTargetMinutes: 480
+            )
+            XCTAssertEqual(result.score, item.expected.score.map { Int($0.rounded()) }, item.id)
+
+            if let expected = item.expected.duration {
+                assertOptionalDouble(result.components.duration.totalMinutes, expected.totalMinutes, item.id)
+                assertOptionalDouble(result.components.duration.nightlyPoints, expected.nightlyPoints, item.id)
+                XCTAssertEqual(result.components.duration.rollingValidDays, expected.rollingValidDays, item.id)
+                assertOptionalDouble(result.components.duration.rollingPoints, expected.rollingPoints, item.id)
+                assertOptionalDouble(result.components.duration.points, expected.points, item.id)
+            }
+            if let expected = item.expected.confidence {
+                XCTAssertEqual(result.confidence.score, expected.score, accuracy: 1e-10, item.id)
+                XCTAssertEqual(result.confidence.label, expected.label, item.id)
+            }
+            if let expected = item.expected.continuity {
+                XCTAssertEqual(result.components.continuity.method, expected.method, item.id)
+                assertOptionalDouble(result.components.continuity.asleepMinutes, expected.asleepMinutes, item.id)
+                assertOptionalDouble(result.components.continuity.segmentCoverage, expected.segmentCoverage, item.id)
+                assertOptionalDouble(result.components.continuity.awakePoints, expected.awakePoints, item.id)
+            }
+            if let expected = item.expected.rawSegmentCoverage {
+                assertOptionalDouble(result.analysis.dataQuality.rawSegmentCoverage, expected, item.id)
+            }
+            if let expected = item.expected.regularity {
+                assertOptionalDouble(result.components.regularity.sri, expected.sri, item.id)
+                XCTAssertEqual(result.components.regularity.validPairs, expected.validPairs, item.id)
+                assertOptionalDouble(result.components.regularity.points, expected.points, item.id)
+            }
+            if let expected = item.expected.regularityDriver {
+                let driver = result.drivers.first { $0.id == "regularity" }
+                XCTAssertEqual(driver?.message, expected.message, item.id)
+                assertOptionalDouble(driver?.lostPoints, expected.lostPoints, item.id)
+            }
+        }
+    }
+
+    func testCoverageAndLabelAreProducedOutsideSparseFixtureShape() {
+        let record = HealthSummary.scoredFixture()
+        let result = SleepScoreCalculator.compute(record: record, history: [record], sleepTargetMinutes: 480)
+
+        XCTAssertEqual(result.coverage, 60)
+        XCTAssertEqual(result.score, 100)
+        XCTAssertEqual(result.label, "Very High")
+        XCTAssertEqual(result.confidence.componentCoverage, 60)
+        XCTAssertEqual(result.confidence.validSleepDatesInLast14, 1)
+        XCTAssertNil(result.confidence.segmentCoverage)
+    }
+
+    func testOptionalSecondTimestampsPreserveTimingAndScore() {
+        let record = HealthSummary.scoredFixture(
+            sleepStart: "2026-07-13T23:00+08:00",
+            sleepEnd: "2026-07-14T07:00+08:00"
+        )
+        let result = SleepScoreCalculator.compute(record: record, history: [record])
+
+        XCTAssertEqual(result.components.timing.overlapMinutes, 120)
+        XCTAssertEqual(result.coverage, 60)
+        XCTAssertEqual(result.score, 100)
+    }
+
+    func testDuplicateHistoryDatesUseTheLastObservation() {
+        let first = HealthSummary.durationFixture(date: "2026-07-13", minutes: 300)
+        let last = HealthSummary.durationFixture(date: "2026-07-13", minutes: 420)
+        let record = HealthSummary.durationFixture(date: "2026-07-14", minutes: 480)
+
+        let result = SleepScoreCalculator.compute(record: record, history: [first, last, record])
+
+        XCTAssertEqual(result.components.duration.rollingValidDays, 2)
+        XCTAssertEqual(result.components.duration.rollingAverageMinutes, 450)
+    }
+
+    func testStageSubstitutionCannotChangePoints() {
+        let first = HealthSummary.fixture(core: 300, deep: 60, rem: 60)
+        let second = HealthSummary.fixture(core: 60, deep: 300, rem: 60)
+        let firstResult = SleepScoreCalculator.compute(record: first, history: [first])
+        let secondResult = SleepScoreCalculator.compute(record: second, history: [second])
+
+        XCTAssertEqual(firstResult.score, secondResult.score)
+        XCTAssertEqual(firstResult.components.duration.points, secondResult.components.duration.points)
+        XCTAssertNotEqual(firstResult.analysis.stages.current.core.percentage, secondResult.analysis.stages.current.core.percentage)
+    }
+}
+
+private func assertOptionalDouble(
+    _ actual: Double?,
+    _ expected: Double?,
+    _ message: String,
+    file: StaticString = #filePath,
+    line: UInt = #line
+) {
+    switch (actual, expected) {
+    case let (.some(actual), .some(expected)):
+        XCTAssertEqual(actual, expected, accuracy: 1e-10, message, file: file, line: line)
+    case (nil, nil):
+        break
+    default:
+        XCTFail("Optional mismatch: actual=\(String(describing: actual)), expected=\(String(describing: expected))", file: file, line: line)
+    }
+}
+
+private struct ParityFixture: Decodable {
+    struct StatisticsCase: Decodable {
+        struct ExpectedRecord: Decodable {
+            let date: String
+            let sleepMinutes: Int?
+            let mainSleepMinutes: Int?
+            let napMinutes: Int?
+            let sleepStart: String?
+            let sleepEnd: String?
+            let longAwakenings: Int?
+        }
+
+        let id: String
+        let records: [FixtureHealthSummary]
+        let expected: [ExpectedRecord]
+    }
+
+    struct SleepCase: Decodable {
+        let id: String
+        let record: FixtureHealthSummary?
+        let history: [FixtureHealthSummary]
+        let expected: SleepExpected
+    }
+
+    struct SleepExpected: Decodable {
+        struct Duration: Decodable {
+            let totalMinutes: Double?
+            let nightlyPoints: Double?
+            let rollingValidDays: Int
+            let rollingPoints: Double?
+            let points: Double?
+        }
+
+        struct Continuity: Decodable {
+            let method: String?
+            let asleepMinutes: Double?
+            let segmentCoverage: Double?
+            let awakePoints: Double?
+        }
+
+        struct Regularity: Decodable {
+            let sri: Double
+            let validPairs: Int
+            let points: Double
+        }
+
+        struct Confidence: Decodable {
+            let score: Double
+            let label: String
+        }
+
+        struct Driver: Decodable {
+            let message: String?
+            let lostPoints: Double?
+        }
+
+        let score: Double?
+        let duration: Duration?
+        let continuity: Continuity?
+        let regularity: Regularity?
+        let rawSegmentCoverage: Double?
+        let confidence: Confidence?
+        let regularityDriver: Driver?
+    }
+
+    struct RecoveryCase: Decodable {
+        struct SparseSleepScore: Decodable {
+            let score: Double?
+        }
+
+        struct Expected: Decodable {
+            struct Confidence: Decodable {
+                let score: Double?
+                let label: String?
+            }
+
+            let status: String
+            let daysCollected: Int
+            let daysRequired: Int
+            let score: Double?
+            let availableWeight: Double
+            let baselineMaturity: Double
+            let confidence: Confidence
+        }
+
+        let id: String
+        let record: FixtureHealthSummary
+        let history: [FixtureHealthSummary]
+        let sleepScore: SparseSleepScore
+        let expected: Expected
+    }
+
+    struct GamificationCase: Decodable {
+        struct Streak: Decodable {
+            let current: Int
+            let best: Int
+        }
+
+        let id: String
+        let habits: [Habit]
+        let entries: [HabitEntry]
+        let date: String
+        let habitId: String?
+        let expectedProgress: DashboardProgress
+        let expectedStreak: Streak?
+    }
+
+    let schemaVersion: Int
+    let statistics: [StatisticsCase]
+    let sleepScores: [SleepCase]
+    let recovery: [RecoveryCase]
+    let gamification: [GamificationCase]
+
+    static func load(file: StaticString = #filePath) throws -> ParityFixture {
+        guard let url = Bundle(for: DashboardDomainTests.self)
+            .url(forResource: "dashboard-parity", withExtension: "json") else {
+            throw FixtureError.missingResource
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let value = try decoder.singleValueContainer().decode(String.self)
+            let fractional = ISO8601DateFormatter()
+            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let basic = ISO8601DateFormatter()
+            basic.formatOptions = [.withInternetDateTime]
+            guard let date = fractional.date(from: value) ?? basic.date(from: value) else {
+                throw DecodingError.dataCorruptedError(
+                    in: try decoder.singleValueContainer(),
+                    debugDescription: "Invalid ISO 8601 date"
+                )
+            }
+            return date
+        }
+        let fixture = try decoder.decode(ParityFixture.self, from: Data(contentsOf: url))
+        guard fixture.schemaVersion == 1 else { throw FixtureError.unsupportedVersion }
+        return fixture
+    }
+}
+
+private struct FixtureHealthSummary: Decodable {
+    let date: String
+    let sleepMinutes: Int?
+    let mainSleepMinutes: Int?
+    let napMinutes: Int?
+    let inBedMinutes: Int?
+    let awakeMinutes: Int?
+    let coreSleepMinutes: Int?
+    let deepSleepMinutes: Int?
+    let remSleepMinutes: Int?
+    let unspecifiedSleepMinutes: Int?
+    let sleepStart: String?
+    let sleepEnd: String?
+    let longAwakenings: Int?
+    let sleepSegments: [SleepSegment]?
+    let steps: Int?
+    let exerciseMinutes: Int?
+    let activeEnergy: Int?
+    let restingHeartRate: Int?
+    let averageHeartRate: Int?
+    let sleepingHeartRate: Int?
+    let heartRateVariabilitySDNN: Double?
+    let source: String?
+
+    var healthSummary: HealthSummary {
+        HealthSummary(
+            date: date,
+            sleepMinutes: sleepMinutes ?? 0,
+            mainSleepMinutes: mainSleepMinutes,
+            napMinutes: napMinutes,
+            inBedMinutes: inBedMinutes,
+            awakeMinutes: awakeMinutes,
+            coreSleepMinutes: coreSleepMinutes,
+            deepSleepMinutes: deepSleepMinutes,
+            remSleepMinutes: remSleepMinutes,
+            unspecifiedSleepMinutes: unspecifiedSleepMinutes,
+            sleepStart: sleepStart,
+            sleepEnd: sleepEnd,
+            longAwakenings: longAwakenings,
+            sleepSegments: sleepSegments,
+            steps: steps ?? 0,
+            exerciseMinutes: exerciseMinutes ?? 0,
+            activeEnergy: activeEnergy ?? 0,
+            restingHeartRate: restingHeartRate,
+            averageHeartRate: averageHeartRate,
+            sleepingHeartRate: sleepingHeartRate,
+            heartRateVariabilitySDNN: heartRateVariabilitySDNN,
+            source: source ?? "parity-fixture"
+        )
+    }
+}
+
+private enum FixtureError: Error { case missingResource, unsupportedVersion }
+
+private extension HealthSummary {
+    static func fixture(core: Int, deep: Int, rem: Int) -> HealthSummary {
+        HealthSummary(
+            date: "2026-07-10", sleepMinutes: core + deep + rem,
+            mainSleepMinutes: core + deep + rem, napMinutes: 0,
+            inBedMinutes: nil, awakeMinutes: nil,
+            coreSleepMinutes: core, deepSleepMinutes: deep, remSleepMinutes: rem,
+            unspecifiedSleepMinutes: 0, sleepStart: nil, sleepEnd: nil,
+            longAwakenings: nil, sleepSegments: nil,
+            steps: 0, exerciseMinutes: 0, activeEnergy: 0,
+            restingHeartRate: nil, averageHeartRate: nil,
+            sleepingHeartRate: nil, heartRateVariabilitySDNN: nil,
+            source: "unit-test"
+        )
+    }
+
+    static func scoredFixture(
+        sleepStart: String = "2026-07-13T23:00:00+08:00",
+        sleepEnd: String = "2026-07-14T07:00:00+08:00"
+    ) -> HealthSummary {
+        HealthSummary(
+            date: "2026-07-14", sleepMinutes: 480,
+            mainSleepMinutes: 480, napMinutes: 0,
+            inBedMinutes: nil, awakeMinutes: 0,
+            coreSleepMinutes: nil, deepSleepMinutes: nil, remSleepMinutes: nil,
+            unspecifiedSleepMinutes: nil,
+            sleepStart: sleepStart,
+            sleepEnd: sleepEnd,
+            longAwakenings: 0, sleepSegments: nil,
+            steps: 0, exerciseMinutes: 0, activeEnergy: 0,
+            restingHeartRate: nil, averageHeartRate: nil,
+            sleepingHeartRate: nil, heartRateVariabilitySDNN: nil,
+            source: "unit-test"
+        )
+    }
+
+    static func durationFixture(date: String, minutes: Int) -> HealthSummary {
+        HealthSummary(
+            date: date, sleepMinutes: 0,
+            mainSleepMinutes: minutes, napMinutes: nil,
+            inBedMinutes: nil, awakeMinutes: nil,
+            coreSleepMinutes: nil, deepSleepMinutes: nil, remSleepMinutes: nil,
+            unspecifiedSleepMinutes: nil, sleepStart: nil, sleepEnd: nil,
+            longAwakenings: nil, sleepSegments: nil,
+            steps: 0, exerciseMinutes: 0, activeEnergy: 0,
+            restingHeartRate: nil, averageHeartRate: nil,
+            sleepingHeartRate: nil, heartRateVariabilitySDNN: nil,
+            source: "unit-test"
+        )
+    }
 }
