@@ -101,14 +101,14 @@ final class HealthKitClient: @unchecked Sendable {
             let sleep = try await self.sleepSummary(for: targetDate)
             return SleepRecordCandidate(targetDate: targetDate, sleep: sleep, calendar: self.calendar)
         }
-        let selected = SleepRecordAttribution.collapse(
-            candidates,
-            allowedDates: targetDates,
+        let aligned = SleepRecordAttribution.align(
+            candidates: candidates,
+            to: targetDates,
             calendar: calendar
         )
 
-        let summaries = try await BoundedTaskGroup.map(selected, maximumConcurrency: 4) { candidate in
-            try await self.summary(for: candidate.attributedDate, sleep: candidate.sleep)
+        let summaries = try await BoundedTaskGroup.map(aligned, maximumConcurrency: 4) { record in
+            try await self.summary(for: record.date, sleep: record.sleep)
         }
         return summaries.sorted { $0.date < $1.date }
     }

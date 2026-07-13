@@ -454,6 +454,36 @@ private func testSleepStartUsesInclusiveEightAMCutoff() throws {
     try expect(rangeBounded.map(\.attributedDate) == [date(2026, 7, 10, 0, calendar: cal)], "the oldest query window must not upload a sleep attributed before the requested date range")
 }
 
+private func testDateAlignmentKeepsCurrentDayWhenEarlySleepBelongsToPreviousDay() throws {
+    let cal = calendar("Asia/Singapore")
+    let previousDay = date(2026, 7, 12, 0, calendar: cal)
+    let currentDay = date(2026, 7, 13, 0, calendar: cal)
+    let sleepStart = date(2026, 7, 13, 1, calendar: cal)
+    let sleepEnd = date(2026, 7, 13, 7, calendar: cal)
+    let earlySleep = SleepRecordCandidate(
+        targetDate: currentDay,
+        sleep: summary(
+            source: "watch",
+            mainMinutes: 360,
+            start: sleepStart,
+            end: sleepEnd,
+            segments: [sample("core", sleepStart, sleepEnd, source: "watch")]
+        ),
+        calendar: cal
+    )
+
+    let aligned = SleepRecordAttribution.align(
+        candidates: [earlySleep],
+        to: [currentDay, previousDay],
+        calendar: cal
+    )
+
+    try expect(aligned.map(\.date) == [previousDay, currentDay], "alignment should return every requested calendar date in ascending order")
+    try expect(aligned[0].sleep.selectedSourceIdentifier == "watch", "early-morning sleep should attach to the previous date")
+    let missing = SleepWindowAnalyzer.analyze(samples: [], targetDate: currentDay, calendar: cal)
+    try expect(aligned[1].sleep == missing, "the current date should retain a missing sleep summary")
+}
+
 private func testFiniteMedianAndNoData() throws {
     try expect(HealthSampleStatistics.median([]) == nil, "empty samples should have no median")
     try expect(HealthSampleStatistics.median([Double.nan, Double.infinity]) == nil, "non-finite samples should have no median")
@@ -541,6 +571,7 @@ struct SleepWindowAnalyzerTests {
             try testCappedTransportAllocationConservesMinutes()
             try testAwakeningAvailabilityRequiresEvidence()
             try testSleepStartUsesInclusiveEightAMCutoff()
+            try testDateAlignmentKeepsCurrentDayWhenEarlySleepBelongsToPreviousDay()
             try testFiniteMedianAndNoData()
             try testWindowClippingAndNoData()
             try testInBedUnionIsOptionalAndIncludesObservedBounds()

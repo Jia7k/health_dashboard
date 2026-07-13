@@ -174,6 +174,11 @@ struct SleepRecordCandidate: Equatable, Sendable {
     }
 }
 
+struct SleepDateAlignment: Equatable, Sendable {
+    let date: Date
+    let sleep: SleepWindowSummary
+}
+
 enum SleepRecordAttribution {
     static func attributedDate(targetDate: Date, sleepStart: Date?, calendar: Calendar) -> Date {
         guard let sleepStart else { return calendar.startOfDay(for: targetDate) }
@@ -207,6 +212,29 @@ enum SleepRecordAttribution {
                 return $0.attributedDate < $1.attributedDate
             }
             return stableIdentifier($0) < stableIdentifier($1)
+        }
+    }
+
+    static func align(
+        candidates: [SleepRecordCandidate],
+        to requestedDates: [Date],
+        calendar: Calendar
+    ) -> [SleepDateAlignment] {
+        let dates = Array(Set(requestedDates.map { calendar.startOfDay(for: $0) })).sorted()
+        let selected = collapse(candidates, allowedDates: dates, calendar: calendar)
+        let sleepByDate = Dictionary(uniqueKeysWithValues: selected.map {
+            (calendar.startOfDay(for: $0.attributedDate), $0.sleep)
+        })
+
+        return dates.map { date in
+            SleepDateAlignment(
+                date: date,
+                sleep: sleepByDate[date] ?? SleepWindowAnalyzer.analyze(
+                    samples: [],
+                    targetDate: date,
+                    calendar: calendar
+                )
+            )
         }
     }
 
