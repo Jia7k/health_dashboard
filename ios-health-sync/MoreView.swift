@@ -42,11 +42,12 @@ struct MoreView: View {
                 settingsRow("Guild progress", value: "Level \(snapshot.progress.level) · \(snapshot.progress.totalXP) XP")
                 settingsRow("Sleep coverage", value: "\(snapshot.sleep.coverage)%")
                 settingsRow("Recovery", value: recoverySummary(snapshot))
-                settingsRow("Meal sync", value: mealSyncSummary)
             } else {
                 Text("No data")
                     .foregroundStyle(.secondary)
             }
+            settingsRow("Meal sync", value: mealSyncSummary)
+                .accessibilityIdentifier("more.mealSync")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
@@ -197,9 +198,10 @@ struct MoreView: View {
 
     private var mealSyncSummary: String {
         let failed = coordinator.meals.filter { $0.status == .healthKitFailed }.count
+            + coordinator.pendingMealDeletions.filter { $0.lastHealthKitError != nil }.count
         let pending = coordinator.meals.filter {
             $0.status == .confirmed && $0.lastReconciledRevision != $0.revision
-        }.count
+        }.count + coordinator.pendingMealDeletions.filter { $0.lastHealthKitError == nil }.count
         if failed > 0 { return "\(failed) failed" }
         if pending > 0 { return "\(pending) pending" }
         return coordinator.meals.isEmpty ? "No meals" : "Current"

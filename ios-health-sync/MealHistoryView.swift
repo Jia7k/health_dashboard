@@ -12,6 +12,9 @@ struct MealHistoryView: View {
             ScrollView {
                 LazyVStack(spacing: 1) {
                     actionBand
+                    if !coordinator.pendingMealDeletions.isEmpty {
+                        deletionCleanupBand
+                    }
                     if groups.isEmpty {
                         emptyBand
                     } else {
@@ -70,6 +73,37 @@ struct MealHistoryView: View {
             .accessibilityIdentifier("meals.empty")
     }
 
+    private var deletionCleanupBand: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Pending Health cleanup", systemImage: "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90")
+                .font(.headline)
+                .foregroundStyle(MealHistoryPalette.coral)
+            ForEach(coordinator.pendingMealDeletions) { meal in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(meal.name)
+                        .font(.body.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(meal.lastHealthKitError ?? "Health deletion pending")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button { coordinator.retryHealthSync(mealID: meal.id) } label: {
+                        Label("Retry deletion", systemImage: "arrow.clockwise")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.cyan)
+                    .accessibilityLabel("Retry Health deletion \(meal.name)")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color(uiColor: .tertiarySystemBackground))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("meals.pendingDeletion")
+    }
+
     private func dayBand(_ group: MealDayGroup) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(displayDate(group.date))
@@ -111,7 +145,7 @@ struct MealHistoryView: View {
                 .buttonStyle(.bordered)
                 .accessibilityLabel("Edit \(meal.name)")
 
-                if meal.status == .healthKitFailed {
+                if meal.lastReconciledRevision != meal.revision {
                     Button { coordinator.retryHealthSync(mealID: meal.id) } label: {
                         Image(systemName: "arrow.clockwise")
                             .frame(width: 44, height: 44)

@@ -7,6 +7,7 @@ final class AppCoordinator: ObservableObject {
     @Published private(set) var freshness: DashboardFreshness = .loading
     @Published private(set) var errorMessage: String?
     @Published private(set) var meals: [Meal] = []
+    @Published private(set) var pendingMealDeletions: [Meal] = []
     @Published private(set) var dailyNutrition = DailyNutrition(
         values: .zero,
         provenance: .appMeals,
@@ -29,6 +30,11 @@ final class AppCoordinator: ObservableObject {
     private var foregroundRefreshTask: Task<Void, Never>?
     private var foregroundRefreshToken: UInt64 = 0
     private var dietaryHealthSnapshot: DietaryHealthSnapshot?
+    private var nutritionReadTask: Task<Void, Never>?
+    private var nutritionGeneration: UInt64 = 0
+    private var reconciliationTasks: [UUID: Task<Void, Never>] = [:]
+    private var reconciliationTokens: [UUID: UUID] = [:]
+    private var suppressedTombstoneIDs: Set<UUID> = []
 
     init(
         health: any HealthDataProviding,
@@ -44,10 +50,16 @@ final class AppCoordinator: ObservableObject {
         fixtureMode = launchArguments.contains("-FixtureDashboard")
             || launchArguments.contains("-FixtureMissingActivity")
             || launchArguments.contains("-FixtureNoSleep")
+            || launchArguments.contains("-FixtureNoDashboard")
         if fixtureMode {
-            let mode: FixtureHealthRepository.Mode = launchArguments.contains("-FixtureMissingActivity")
-                ? .missingActivity
-                : .standard
+            let mode: FixtureHealthRepository.Mode
+            if launchArguments.contains("-FixtureNoDashboard") {
+                mode = .noDashboard
+            } else if launchArguments.contains("-FixtureMissingActivity") {
+                mode = .missingActivity
+            } else {
+                mode = .standard
+            }
             self.health = FixtureHealthRepository(mode: mode)
         } else {
             self.health = health
@@ -66,18 +78,20 @@ final class AppCoordinator: ObservableObject {
     }
 
     func refresh() async {
+        reloadLocalNutrition()
+        enqueuePendingReconciliations()
+        refreshNutrition()
+
         if let refreshTask {
             await refreshTask.value
             return
         }
 
-        reloadLocalNutrition()
         refreshToken &+= 1
         let token = refreshToken
         let task = Task { [weak self] in
             guard let self else { return }
             await self.performRefresh(token: token)
-            await self.refreshNutritionFromHealth()
         }
         refreshTask = task
         await withTaskCancellationHandler(operation: {
@@ -110,6 +124,7 @@ final class AppCoordinator: ObservableObject {
         refreshToken &+= 1
         refreshTask?.cancel()
         refreshTask = nil
+        invalidateNutritionRead()
     }
 
     var currentMealDate: String {
@@ -125,15 +140,14 @@ final class AppCoordinator: ObservableObject {
             let pendingDeletedMeals = try mealStore.pendingHealthKitMeals().filter {
                 $0.status == .deleted && $0.mealDate == mealDate
             }
-            // Aggregate Health totals cannot safely subtract one pending tombstone.
-            let includesPendingDeletedHealthMeal = pendingDeletedMeals.contains { meal in
-                dietaryHealthSnapshot?.currentOwnedRevisions[meal.id] != nil
-            }
+            suppressedTombstoneIDs.formUnion(pendingDeletedMeals.map(\.id))
             meals = activeMeals
+            pendingMealDeletions = pendingDeletedMeals
             dailyNutrition = NutritionAggregator.daily(
                 meals: activeMeals.filter { $0.mealDate == mealDate },
-                health: includesPendingDeletedHealthMeal ? nil : dietaryHealthSnapshot,
-                goal: goal
+                health: dietaryHealthSnapshot,
+                goal: goal,
+                pendingTombstoneIDs: suppressedTombstoneIDs
             )
         } catch {
             nutritionErrorMessage = error.localizedDescription
@@ -144,6 +158,7 @@ final class AppCoordinator: ObservableObject {
         guard let mealStore, reconciler != nil else {
             throw NutritionCoordinatorError.dependenciesUnavailable
         }
+        invalidateNutritionRead()
         try mealStore.save(meal)
         reloadLocalNutrition()
         reconcileMeal(id: meal.id)
@@ -157,7 +172,9 @@ final class AppCoordinator: ObservableObject {
         guard let mealStore, reconciler != nil else {
             throw NutritionCoordinatorError.dependenciesUnavailable
         }
+        invalidateNutritionRead()
         try mealStore.markDeleted(id: id, at: now())
+        suppressedTombstoneIDs.insert(id)
         reloadLocalNutrition()
         reconcileMeal(id: id)
     }
@@ -168,34 +185,97 @@ final class AppCoordinator: ObservableObject {
     }
 
     private func reconcileMeal(id: UUID) {
-        guard let reconciler else { return }
-        Task { @MainActor [weak self] in
+        guard let reconciler, reconciliationTasks[id] == nil else { return }
+        let token = UUID()
+        reconciliationTokens[id] = token
+        let task = Task { @MainActor [weak self] in
             do {
                 try await reconciler.reconcile(mealID: id)
             } catch is CancellationError {
+                self?.finishReconciliation(mealID: id, token: token)
                 return
             } catch {
                 // The reconciler persists the retryable failure on the current revision.
             }
             guard let self else { return }
-            await self.refreshNutritionFromHealth()
+            self.reloadLocalNutrition()
+            self.finishReconciliation(mealID: id, token: token)
+            self.refreshNutrition()
+        }
+        reconciliationTasks[id] = task
+    }
+
+    func refreshNutrition() {
+        guard let nutritionHealth else { return }
+        invalidateNutritionRead()
+        let generation = nutritionGeneration
+        let date = Self.date(from: selectedDate()) ?? now()
+        let task = Task { @MainActor [weak self] in
+            do {
+                let snapshot = try await nutritionHealth.dietarySnapshot(for: date)
+                guard !Task.isCancelled else { return }
+                self?.finishNutritionRead(snapshot, generation: generation)
+            } catch is CancellationError {
+                return
+            } catch {
+                self?.failNutritionRead(error, generation: generation)
+            }
+        }
+        nutritionReadTask = task
+    }
+
+    private func invalidateNutritionRead() {
+        nutritionGeneration &+= 1
+        nutritionReadTask?.cancel()
+        nutritionReadTask = nil
+    }
+
+    private func finishNutritionRead(_ snapshot: DietaryHealthSnapshot, generation: UInt64) {
+        guard generation == nutritionGeneration else { return }
+        dietaryHealthSnapshot = snapshot
+        nutritionErrorMessage = nil
+        clearReconciledTombstoneSuppressions()
+        nutritionReadTask = nil
+        reloadLocalNutrition()
+    }
+
+    private func failNutritionRead(_ error: Error, generation: UInt64) {
+        guard generation == nutritionGeneration else { return }
+        nutritionErrorMessage = error.localizedDescription
+        nutritionReadTask = nil
+        reloadLocalNutrition()
+    }
+
+    private func clearReconciledTombstoneSuppressions() {
+        guard let mealStore else { return }
+        do {
+            let pendingIDs = Set(try mealStore.pendingHealthKitMeals().compactMap { meal in
+                meal.status == .deleted ? meal.id : nil
+            })
+            suppressedTombstoneIDs.formIntersection(pendingIDs)
+        } catch {
+            nutritionErrorMessage = error.localizedDescription
         }
     }
 
-    private func refreshNutritionFromHealth() async {
-        guard let nutritionHealth, !Task.isCancelled else { return }
+    private func enqueuePendingReconciliations() {
+        guard let mealStore, reconciler != nil else { return }
         do {
-            dietaryHealthSnapshot = try await nutritionHealth.dietarySnapshot(
-                for: Self.date(from: selectedDate()) ?? now()
-            )
-            nutritionErrorMessage = nil
-        } catch is CancellationError {
-            return
+            for meal in try mealStore.pendingHealthKitMeals() {
+                if meal.status == .deleted {
+                    suppressedTombstoneIDs.insert(meal.id)
+                }
+                reconcileMeal(id: meal.id)
+            }
         } catch {
-            dietaryHealthSnapshot = nil
             nutritionErrorMessage = error.localizedDescription
         }
-        reloadLocalNutrition()
+    }
+
+    private func finishReconciliation(mealID: UUID, token: UUID) {
+        guard reconciliationTokens[mealID] == token else { return }
+        reconciliationTokens.removeValue(forKey: mealID)
+        reconciliationTasks.removeValue(forKey: mealID)
     }
 
     private func performRefresh(token: UInt64) async {

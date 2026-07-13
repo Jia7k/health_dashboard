@@ -79,7 +79,14 @@ struct MealEntryView: View {
             .navigationTitle(originalMeal == nil ? "Manual Entry" : "Edit meal")
             .navigationBarTitleDisplayMode(.inline)
             .onChange(of: focusedField) { _, field in
-                if field != nil { showsValidation = true }
+                guard let field else { return }
+                showsValidation = true
+                if field == .lower, lowerCaloriesOverride == nil {
+                    lowerCaloriesOverride = ""
+                }
+                if field == .upper, upperCaloriesOverride == nil {
+                    upperCaloriesOverride = ""
+                }
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -129,18 +136,16 @@ struct MealEntryView: View {
     }
 
     private var lowerValue: Int? {
-        guard let value = Int(lowerCaloriesOverride ?? bestCalories), (1...10_000).contains(value) else { return nil }
-        return value
+        nonnegativeInteger(lowerCaloriesOverride ?? bestCalories)
     }
 
     private var upperValue: Int? {
-        guard let value = Int(upperCaloriesOverride ?? bestCalories), (1...10_000).contains(value) else { return nil }
-        return value
+        nonnegativeInteger(upperCaloriesOverride ?? bestCalories)
     }
 
     private var rangeError: String? {
         guard let lowerValue, let bestValue, let upperValue else {
-            return "Lower and upper calories must be between 1 and 10,000"
+            return "Lower and upper calories must be whole numbers of 0 or more"
         }
         return lowerValue <= bestValue && bestValue <= upperValue
             ? nil
@@ -164,6 +169,11 @@ struct MealEntryView: View {
 
     private var canSave: Bool {
         nameError == nil && bestError == nil && rangeError == nil && macroError == nil
+    }
+
+    private func nonnegativeInteger(_ text: String) -> Int? {
+        guard let value = Int(text), value >= 0 else { return nil }
+        return value
     }
 
     private func inputRow(

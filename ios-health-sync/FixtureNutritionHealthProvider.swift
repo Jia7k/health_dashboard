@@ -4,13 +4,27 @@ actor FixtureNutritionHealthProvider: NutritionHealthProviding {
     enum Mode: Sendable {
         case standard
         case failFirstMealQuery
+        case failDeleteCall(Int)
     }
 
     private var references: [DietarySampleReference] = []
     private var remainingQueryFailures: Int
+    private let failingDeleteCall: Int?
+    private var deleteCalls = 0
 
     init(mode: Mode = .standard) {
-        remainingQueryFailures = mode == .failFirstMealQuery ? 1 : 0
+        switch mode {
+        case .standard:
+            remainingQueryFailures = 0
+            failingDeleteCall = nil
+        case .failFirstMealQuery:
+            remainingQueryFailures = 1
+            failingDeleteCall = nil
+        case let .failDeleteCall(call):
+            precondition(call >= 1)
+            remainingQueryFailures = 0
+            failingDeleteCall = call
+        }
     }
 
     func dietarySnapshot(for date: Date) async throws -> DietaryHealthSnapshot {
@@ -32,6 +46,10 @@ actor FixtureNutritionHealthProvider: NutritionHealthProviding {
     }
 
     func deleteDietarySamples(_ references: [DietarySampleReference]) async throws {
+        deleteCalls += 1
+        if deleteCalls == failingDeleteCall {
+            throw FixtureNutritionHealthError.delete
+        }
         let sampleIDs = Set(references.map(\.sampleID))
         self.references.removeAll { sampleIDs.contains($0.sampleID) }
     }
@@ -59,9 +77,13 @@ actor FixtureNutritionHealthProvider: NutritionHealthProviding {
 
 private enum FixtureNutritionHealthError: LocalizedError {
     case query
+    case delete
 
     var errorDescription: String? {
-        "Fixture Health sync failed. Retry."
+        switch self {
+        case .query: "Fixture Health query failed. Retry."
+        case .delete: "Fixture Health deletion failed. Retry."
+        }
     }
 }
 

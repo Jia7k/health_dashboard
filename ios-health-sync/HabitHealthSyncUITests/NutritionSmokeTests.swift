@@ -6,11 +6,14 @@ final class NutritionSmokeTests: XCTestCase {
         let app = launchNutritionFixture()
         openManualEntry(in: app)
         enter("Lunch", in: "Meal name", app: app)
+        enter("650", in: "Best calories", app: app)
+        XCTAssertEqual(app.textFields["Lower calories"].value as? String, "650")
+        XCTAssertEqual(app.textFields["Upper calories"].value as? String, "650")
         enter("550", in: "Lower calories", app: app)
         enter("780", in: "Upper calories", app: app)
         XCTAssertEqual(app.textFields["Lower calories"].value as? String, "550")
         XCTAssertEqual(app.textFields["Upper calories"].value as? String, "780")
-        enter("650", in: "Best calories", app: app)
+        replace("700", in: "Best calories", app: app)
         XCTAssertEqual(app.textFields["Lower calories"].value as? String, "550")
         XCTAssertEqual(app.textFields["Upper calories"].value as? String, "780")
         enter("35", in: "Protein grams", app: app)
@@ -19,7 +22,7 @@ final class NutritionSmokeTests: XCTestCase {
         enter("8", in: "Fibre grams", app: app)
         app.buttons["Confirm meal"].tap()
 
-        XCTAssertTrue(app.staticTexts["650 kcal"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["700 kcal"].waitForExistence(timeout: 3))
         let range = app.staticTexts["fuel.range"]
         XCTAssertTrue(range.exists)
         XCTAssertEqual(range.label, "550-780 estimated range")
@@ -37,13 +40,14 @@ final class NutritionSmokeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Meal name is required"].exists)
         XCTAssertTrue(app.staticTexts["Best calories must be between 1 and 10,000"].exists)
 
-        enter("Snack", in: "Meal name", app: app)
-        enter("220", in: "Best calories", app: app)
+        enter("Boundary snack", in: "Meal name", app: app)
+        enter("10000", in: "Best calories", app: app)
+        enter("12000", in: "Upper calories", app: app)
         XCTAssertTrue(confirmMeal.isEnabled)
         confirmMeal.tap()
 
-        XCTAssertTrue(app.staticTexts["220 kcal"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["220-220 estimated range"].exists)
+        XCTAssertTrue(app.staticTexts["10000 kcal"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["10000-12000 estimated range"].exists)
     }
 
     func testHealthKitFailureRemainsVisibleAndRetryDoesNotDuplicateMeal() {
@@ -61,27 +65,44 @@ final class NutritionSmokeTests: XCTestCase {
     }
 
     func testEditCreatesNewRevisionAndDeleteRemovesFuelImmediately() {
-        let app = launchNutritionFixture()
+        let app = launchNutritionFixture(extraArguments: ["-FixtureNutritionDeleteFailureAfterEdit"])
         addMeal(named: "Lunch", best: "650", lower: "550", upper: "780", in: app)
 
         app.tabBars.buttons["Meal"].tap()
         XCTAssertTrue(app.staticTexts["Lunch"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Health synced"].waitForExistence(timeout: 5))
+        let originalRow = app.otherElements.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'meal.'")
+        ).firstMatch
+        XCTAssertTrue(originalRow.exists)
+        let originalIdentifier = originalRow.identifier
         app.buttons["Edit Lunch"].tap()
         enter("Updated in the edit flow", in: "Meal note", app: app)
+        replace("500", in: "Lower calories", app: app)
+        replace("900", in: "Upper calories", app: app)
         app.buttons["Confirm meal"].tap()
 
         XCTAssertTrue(app.staticTexts["Lunch"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["Revision 2"].exists)
+        XCTAssertTrue(app.staticTexts["Health synced"].waitForExistence(timeout: 5))
+        let editedRow = app.otherElements[originalIdentifier]
+        XCTAssertTrue(editedRow.exists)
         app.tabBars.buttons["Today"].tap()
         XCTAssertTrue(app.staticTexts["650 kcal"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["500-900 estimated range"].exists)
 
         app.tabBars.buttons["Meal"].tap()
         app.buttons["Delete Lunch"].tap()
         XCTAssertTrue(app.alerts["Delete meal?"].waitForExistence(timeout: 3))
         app.buttons["Delete meal"].tap()
         XCTAssertFalse(app.staticTexts["Lunch"].waitForExistence(timeout: 1))
+        let retryDeletion = app.buttons["Retry Health deletion Lunch"]
+        XCTAssertTrue(retryDeletion.waitForExistence(timeout: 3))
         app.tabBars.buttons["Today"].tap()
         XCTAssertTrue(app.staticTexts["0 kcal"].waitForExistence(timeout: 3))
+        app.tabBars.buttons["Meal"].tap()
+        retryDeletion.tap()
+        XCTAssertFalse(retryDeletion.waitForExistence(timeout: 3))
     }
 
     func testMealSurfacePreservesFiveStableTabs() {
@@ -95,6 +116,17 @@ final class NutritionSmokeTests: XCTestCase {
         for label in ["Today", "Quests", "Meal", "Sleep", "More"] {
             XCTAssertTrue(tabBar.buttons[label].exists, "Missing tab: \(label)")
         }
+
+        app.terminate()
+        let noDashboard = launchNutritionFixture(extraArguments: [
+            "-FixtureNoDashboard",
+            "-FixtureNutritionMeal"
+        ])
+        noDashboard.tabBars.buttons["More"].tap()
+        XCTAssertTrue(noDashboard.staticTexts["No data"].waitForExistence(timeout: 3))
+        let mealSync = noDashboard.otherElements["more.mealSync"]
+        XCTAssertTrue(mealSync.exists)
+        XCTAssertTrue(mealSync.label.contains("Meal sync"))
     }
 
     func testLargestDynamicTypeFuelAndMealActionsDoNotOverlap() {
@@ -175,9 +207,9 @@ final class NutritionSmokeTests: XCTestCase {
     ) {
         openManualEntry(in: app)
         enter(name, in: "Meal name", app: app)
+        enter(best, in: "Best calories", app: app)
         enter(lower, in: "Lower calories", app: app)
         enter(upper, in: "Upper calories", app: app)
-        enter(best, in: "Best calories", app: app)
         app.buttons["Confirm meal"].tap()
         XCTAssertTrue(app.staticTexts["\(best) kcal"].waitForExistence(timeout: 3))
     }
@@ -211,6 +243,20 @@ final class NutritionSmokeTests: XCTestCase {
         textField.scrollToVisible(in: app)
         XCTAssertTrue(textField.isHittable, "Field is not hittable: \(field)")
         textField.tap()
+        textField.typeText(text)
+        let done = app.buttons["Done"]
+        if done.exists {
+            done.tap()
+        }
+    }
+
+    private func replace(_ text: String, in field: String, app: XCUIApplication) {
+        let textField = app.textFields[field]
+        textField.scrollToVisible(in: app)
+        XCTAssertTrue(textField.isHittable, "Field is not hittable: \(field)")
+        let currentValue = textField.value as? String ?? ""
+        textField.tap()
+        textField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: currentValue.count))
         textField.typeText(text)
         let done = app.buttons["Done"]
         if done.exists {

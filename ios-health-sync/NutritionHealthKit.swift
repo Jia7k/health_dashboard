@@ -25,6 +25,26 @@ struct DietaryHealthSnapshot: Equatable, Sendable {
     let totals: NutritionValues
     let hasAnySamples: Bool
     let currentOwnedRevisions: [UUID: Int]
+    let ownedContributions: [DietaryOwnedContribution]
+
+    init(
+        totals: NutritionValues,
+        hasAnySamples: Bool,
+        currentOwnedRevisions: [UUID: Int],
+        ownedContributions: [DietaryOwnedContribution] = []
+    ) {
+        self.totals = totals
+        self.hasAnySamples = hasAnySamples
+        self.currentOwnedRevisions = currentOwnedRevisions
+        self.ownedContributions = ownedContributions
+    }
+}
+
+struct DietaryOwnedContribution: Equatable, Sendable {
+    let mealID: UUID
+    let revision: Int
+    let values: NutritionValues
+    let observedNutrients: Set<DietaryNutrient>
 }
 
 protocol NutritionHealthProviding: Sendable {
@@ -247,14 +267,27 @@ enum DietarySnapshotAggregationError: Error, Equatable, Sendable {
 }
 
 enum DietarySnapshotAggregator {
+    private struct OwnedRevision: Hashable {
+        let mealID: UUID
+        let revision: Int
+    }
+
     static func snapshot(from references: [DietarySampleReference]) throws -> DietaryHealthSnapshot {
         var energy = 0.0
         var totals = NutritionValues.zero
         var revisions: [UUID: Int] = [:]
+        var ownedEnergy: [OwnedRevision: Double] = [:]
+        var ownedValues: [OwnedRevision: NutritionValues] = [:]
+        var observedNutrients: [OwnedRevision: Set<DietaryNutrient>] = [:]
 
         for reference in references {
             guard reference.value.isFinite else {
                 throw DietarySnapshotAggregationError.nonFiniteSample
+            }
+
+            let ownedRevision = ownedRevision(for: reference)
+            if let ownedRevision {
+                observedNutrients[ownedRevision, default: []].insert(reference.nutrient)
             }
 
             switch reference.nutrient {
@@ -263,26 +296,87 @@ enum DietarySnapshotAggregator {
                 if let mealID = reference.mealID, let revision = reference.revision, revision >= 1 {
                     revisions[mealID] = max(revisions[mealID] ?? revision, revision)
                 }
+                if let ownedRevision {
+                    ownedEnergy[ownedRevision] = try adding(
+                        reference.value,
+                        to: ownedEnergy[ownedRevision] ?? 0
+                    )
+                }
             case .protein:
                 totals.proteinGrams = try adding(reference.value, to: totals.proteinGrams)
+                try add(reference.value, nutrient: .protein, for: ownedRevision, to: &ownedValues)
             case .carbohydrate:
                 totals.carbohydrateGrams = try adding(reference.value, to: totals.carbohydrateGrams)
+                try add(reference.value, nutrient: .carbohydrate, for: ownedRevision, to: &ownedValues)
             case .fat:
                 totals.fatGrams = try adding(reference.value, to: totals.fatGrams)
+                try add(reference.value, nutrient: .fat, for: ownedRevision, to: &ownedValues)
             case .fibre:
                 totals.fibreGrams = try adding(reference.value, to: totals.fibreGrams)
+                try add(reference.value, nutrient: .fibre, for: ownedRevision, to: &ownedValues)
             }
         }
 
-        let calories = try calories(from: energy)
-        totals.caloriesBest = calories
-        totals.caloriesLower = calories
-        totals.caloriesUpper = calories
+        let rawCalories = try calories(from: energy)
+        totals.caloriesBest = rawCalories
+        totals.caloriesLower = rawCalories
+        totals.caloriesUpper = rawCalories
+        let contributions = try observedNutrients.keys.sorted {
+            if $0.mealID != $1.mealID { return $0.mealID.uuidString < $1.mealID.uuidString }
+            return $0.revision < $1.revision
+        }.map { ownedRevision in
+            var values = ownedValues[ownedRevision] ?? .zero
+            if observedNutrients[ownedRevision, default: []].contains(.energy) {
+                let ownedCalories = try calories(from: ownedEnergy[ownedRevision] ?? 0)
+                values.caloriesBest = ownedCalories
+                values.caloriesLower = ownedCalories
+                values.caloriesUpper = ownedCalories
+            }
+            return DietaryOwnedContribution(
+                mealID: ownedRevision.mealID,
+                revision: ownedRevision.revision,
+                values: values,
+                observedNutrients: observedNutrients[ownedRevision, default: []]
+            )
+        }
         return DietaryHealthSnapshot(
             totals: totals,
             hasAnySamples: !references.isEmpty,
-            currentOwnedRevisions: revisions
+            currentOwnedRevisions: revisions,
+            ownedContributions: contributions
         )
+    }
+
+    private static func ownedRevision(for reference: DietarySampleReference) -> OwnedRevision? {
+        guard let mealID = reference.mealID,
+              let revision = reference.revision,
+              revision >= 1 else {
+            return nil
+        }
+        return OwnedRevision(mealID: mealID, revision: revision)
+    }
+
+    private static func add(
+        _ value: Double,
+        nutrient: DietaryNutrient,
+        for ownedRevision: OwnedRevision?,
+        to values: inout [OwnedRevision: NutritionValues]
+    ) throws {
+        guard let ownedRevision else { return }
+        var contribution = values[ownedRevision] ?? .zero
+        switch nutrient {
+        case .energy:
+            break
+        case .protein:
+            contribution.proteinGrams = try adding(value, to: contribution.proteinGrams)
+        case .carbohydrate:
+            contribution.carbohydrateGrams = try adding(value, to: contribution.carbohydrateGrams)
+        case .fat:
+            contribution.fatGrams = try adding(value, to: contribution.fatGrams)
+        case .fibre:
+            contribution.fibreGrams = try adding(value, to: contribution.fibreGrams)
+        }
+        values[ownedRevision] = contribution
     }
 
     private static func adding(_ value: Double, to total: Double) throws -> Double {

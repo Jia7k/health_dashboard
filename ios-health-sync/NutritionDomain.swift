@@ -139,34 +139,83 @@ enum NutritionAggregator {
     static func daily(
         meals: [Meal],
         health: DietaryHealthSnapshot?,
-        goal: Int?
+        goal: Int?,
+        pendingTombstoneIDs: Set<UUID> = []
     ) -> DailyNutrition {
         guard let health, health.hasAnySamples else {
             return local(meals: meals, goal: goal)
         }
 
-        let pendingCurrentRevisions = meals.filter { meal in
-            isIncluded(meal)
-                && health.currentOwnedRevisions[meal.id] != meal.revision
-        }
-        let absentOwnedMeals = pendingCurrentRevisions.filter { meal in
-            health.currentOwnedRevisions[meal.id] == nil
-        }
-        let representedCurrentRevisions = meals.filter { meal in
-            isIncluded(meal)
-                && health.currentOwnedRevisions[meal.id] == meal.revision
+        let includedMeals = meals.filter(isIncluded)
+        let relevantMealIDs = Set(includedMeals.map(\.id)).union(pendingTombstoneIDs)
+        let relevantContributions = health.ownedContributions.filter {
+            relevantMealIDs.contains($0.mealID)
         }
         var values = health.totals
-        for meal in representedCurrentRevisions {
-            values.caloriesLower += meal.nutrition.caloriesLower - meal.nutrition.caloriesBest
-            values.caloriesUpper += meal.nutrition.caloriesUpper - meal.nutrition.caloriesBest
+        for contribution in relevantContributions {
+            subtract(contribution.values, from: &values)
         }
-        add(total(absentOwnedMeals), to: &values)
+
+        var hasPendingRevision = !pendingTombstoneIDs.isEmpty
+        for meal in includedMeals {
+            let contributions = relevantContributions.filter { $0.mealID == meal.id }
+            let matching = contributions.first { $0.revision == meal.revision }
+            if contributions.contains(where: { $0.revision != meal.revision }) {
+                hasPendingRevision = true
+            }
+
+            if let matching {
+                add(mergedValues(for: meal, contribution: matching), to: &values)
+            } else {
+                add(meal.nutrition, to: &values)
+                hasPendingRevision = true
+            }
+        }
+
         return DailyNutrition(
             values: values,
-            provenance: pendingCurrentRevisions.isEmpty ? .healthKit : .healthKitPlusPending,
+            provenance: hasPendingRevision ? .healthKitPlusPending : .healthKit,
             goal: goal
         )
+    }
+
+    private static func mergedValues(
+        for meal: Meal,
+        contribution: DietaryOwnedContribution
+    ) -> NutritionValues {
+        var values = meal.nutrition
+        if contribution.observedNutrients.contains(.energy) {
+            let healthBest = contribution.values.caloriesBest
+            values.caloriesBest = healthBest
+            values.caloriesLower = offset(
+                healthBest,
+                by: meal.nutrition.caloriesLower - meal.nutrition.caloriesBest,
+                fallback: meal.nutrition.caloriesLower
+            )
+            values.caloriesUpper = offset(
+                healthBest,
+                by: meal.nutrition.caloriesUpper - meal.nutrition.caloriesBest,
+                fallback: meal.nutrition.caloriesUpper
+            )
+        }
+        if contribution.observedNutrients.contains(.protein) {
+            values.proteinGrams = contribution.values.proteinGrams
+        }
+        if contribution.observedNutrients.contains(.carbohydrate) {
+            values.carbohydrateGrams = contribution.values.carbohydrateGrams
+        }
+        if contribution.observedNutrients.contains(.fat) {
+            values.fatGrams = contribution.values.fatGrams
+        }
+        if contribution.observedNutrients.contains(.fibre) {
+            values.fibreGrams = contribution.values.fibreGrams
+        }
+        return values
+    }
+
+    private static func offset(_ value: Int, by offset: Int, fallback: Int) -> Int {
+        let (result, overflow) = value.addingReportingOverflow(offset)
+        return overflow ? fallback : result
     }
 
     private static func total(_ meals: [Meal]) -> NutritionValues {
@@ -189,5 +238,15 @@ enum NutritionAggregator {
         total.carbohydrateGrams += value.carbohydrateGrams
         total.fatGrams += value.fatGrams
         total.fibreGrams += value.fibreGrams
+    }
+
+    private static func subtract(_ value: NutritionValues, from total: inout NutritionValues) {
+        total.caloriesBest -= value.caloriesBest
+        total.caloriesLower -= value.caloriesLower
+        total.caloriesUpper -= value.caloriesUpper
+        total.proteinGrams -= value.proteinGrams
+        total.carbohydrateGrams -= value.carbohydrateGrams
+        total.fatGrams -= value.fatGrams
+        total.fibreGrams -= value.fibreGrams
     }
 }

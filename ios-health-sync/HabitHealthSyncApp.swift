@@ -18,16 +18,29 @@ struct AppLaunchDependencies {
         let fixtureMode = launchArguments.contains("-FixtureDashboard")
             || launchArguments.contains("-FixtureMissingActivity")
             || launchArguments.contains("-FixtureNoSleep")
+            || launchArguments.contains("-FixtureNoDashboard")
 
         if fixtureMode {
             do {
                 let container = try AppModelContainer.makeInMemory()
-                let mode: FixtureHealthRepository.Mode = launchArguments.contains("-FixtureMissingActivity")
-                    ? .missingActivity
-                    : .standard
-                let nutritionMode: FixtureNutritionHealthProvider.Mode = launchArguments.contains(
-                    "-FixtureNutritionHealthKitFailure"
-                ) ? .failFirstMealQuery : .standard
+                let mode: FixtureHealthRepository.Mode
+                if launchArguments.contains("-FixtureNoDashboard") {
+                    mode = .noDashboard
+                } else if launchArguments.contains("-FixtureMissingActivity") {
+                    mode = .missingActivity
+                } else {
+                    mode = .standard
+                }
+                let nutritionMode: FixtureNutritionHealthProvider.Mode
+                if launchArguments.contains("-FixtureNutritionHealthKitFailure") {
+                    nutritionMode = .failFirstMealQuery
+                } else if launchArguments.contains("-FixtureNutritionDeleteFailureAfterEdit") {
+                    nutritionMode = .failDeleteCall(2)
+                } else if launchArguments.contains("-FixtureNutritionDeleteFailure") {
+                    nutritionMode = .failDeleteCall(1)
+                } else {
+                    nutritionMode = .standard
+                }
                 let mealStore = SwiftDataMealStore(container: container)
                 if launchArguments.contains("-FixtureNutritionMeal") {
                     try mealStore.save(FixtureNutritionMeal.visualQA())

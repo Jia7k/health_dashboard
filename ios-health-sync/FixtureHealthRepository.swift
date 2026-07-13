@@ -4,6 +4,7 @@ struct FixtureHealthRepository: HealthDataProviding {
     enum Mode: Sendable {
         case standard
         case missingActivity
+        case noDashboard
     }
 
     static let selectedDate = "2026-07-13"
@@ -16,6 +17,7 @@ struct FixtureHealthRepository: HealthDataProviding {
     func requestAuthorization() async throws {}
 
     func summariesForRecentDays(_ count: Int) async throws -> [HealthSummary] {
+        if mode == .noDashboard { return [] }
         let boundedCount = max(1, min(count, 180))
         return Array(Self.records.suffix(boundedCount)).map { record in
             guard mode == .missingActivity, record.date == Self.selectedDate else { return record }
