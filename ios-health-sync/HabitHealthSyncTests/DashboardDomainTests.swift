@@ -1520,6 +1520,38 @@ final class DashboardDomainTests: XCTestCase {
     }
 
     @MainActor
+    func testCompletedForegroundRefreshReleasesOwnerForNextForegroundRefresh() async throws {
+        let health = ControlledHealthRepository()
+        let coordinator = AppCoordinator(
+            health: health,
+            store: try SwiftDataAppStore.inMemory(),
+            cache: MemoryDashboardCache(),
+            launchArguments: [],
+            selectedDate: { "2026-07-13" }
+        )
+
+        coordinator.applicationDidEnterForeground()
+        await health.waitUntilRequested(dayCount: 120, occurrence: 1)
+        await health.resumeRequest(occurrence: 1, with: .success([
+            healthSummary(date: "2026-07-13", sleepMinutes: 420, source: "foreground-1")
+        ]))
+        await waitUntil { coordinator.snapshot?.health?.source == "foreground-1" }
+        await Task.yield()
+
+        coordinator.applicationDidEnterForeground()
+        await waitUntilRequested(health, dayCount: 120, occurrence: 2)
+
+        let authorizationRequestCount = await health.authorizationRequestCount
+        let requestedDayCounts = await health.requestedDayCounts
+        XCTAssertEqual(authorizationRequestCount, 2)
+        XCTAssertEqual(requestedDayCounts, [120, 120])
+        await health.resumeRequest(occurrence: 2, with: .success([
+            healthSummary(date: "2026-07-13", sleepMinutes: 480, source: "foreground-2")
+        ]))
+        await waitUntil { coordinator.snapshot?.health?.source == "foreground-2" }
+    }
+
+    @MainActor
     func testForegroundDuringManualRefreshDoesNotDuplicateHealthRequest() async throws {
         let health = ControlledHealthRepository()
         let coordinator = AppCoordinator(
@@ -1567,6 +1599,54 @@ final class DashboardDomainTests: XCTestCase {
         await health.resumeRequest(occurrence: 2, with: .success([
             healthSummary(date: "2026-07-13", sleepMinutes: 480)
         ]))
+    }
+
+    @MainActor
+    func testStaleCancelledForegroundCompletionCannotClearNewerOwner() async throws {
+        let health = ControlledHealthRepository(honorsCancellation: false)
+        let coordinator = AppCoordinator(
+            health: health,
+            store: try SwiftDataAppStore.inMemory(),
+            cache: MemoryDashboardCache(),
+            launchArguments: [],
+            selectedDate: { "2026-07-13" }
+        )
+
+        coordinator.applicationDidEnterForeground()
+        await health.waitUntilRequested(dayCount: 120, occurrence: 1)
+        coordinator.cancelRefresh()
+        coordinator.applicationDidEnterForeground()
+        await health.waitUntilRequested(dayCount: 120, occurrence: 2)
+
+        await health.resumeRequest(occurrence: 1, with: .success([
+            healthSummary(date: "2026-07-13", sleepMinutes: 420, source: "stale")
+        ]))
+        for _ in 0..<1_000 { await Task.yield() }
+        XCTAssertTrue(hasForegroundRefreshOwner(coordinator))
+        coordinator.applicationDidEnterForeground()
+        for _ in 0..<100 { await Task.yield() }
+
+        var authorizationRequestCount = await health.authorizationRequestCount
+        var requestedDayCounts = await health.requestedDayCounts
+        XCTAssertEqual(authorizationRequestCount, 2)
+        XCTAssertEqual(requestedDayCounts, [120, 120])
+
+        await health.resumeRequest(occurrence: 2, with: .success([
+            healthSummary(date: "2026-07-13", sleepMinutes: 480, source: "foreground-2")
+        ]))
+        await waitUntil { coordinator.snapshot?.health?.source == "foreground-2" }
+        await Task.yield()
+
+        coordinator.applicationDidEnterForeground()
+        await waitUntilRequested(health, dayCount: 120, occurrence: 3)
+        authorizationRequestCount = await health.authorizationRequestCount
+        requestedDayCounts = await health.requestedDayCounts
+        XCTAssertEqual(authorizationRequestCount, 3)
+        XCTAssertEqual(requestedDayCounts, [120, 120, 120])
+        await health.resumeRequest(occurrence: 3, with: .success([
+            healthSummary(date: "2026-07-13", sleepMinutes: 510, source: "foreground-3")
+        ]))
+        await waitUntil { coordinator.snapshot?.health?.source == "foreground-3" }
     }
 
     @MainActor
@@ -1752,6 +1832,33 @@ final class DashboardDomainTests: XCTestCase {
     }
 
     @MainActor
+    func testNoSleepArgumentAloneUsesDeterministicFixtureWithoutLiveHealth() async throws {
+        let live = ControlledHealthRepository(authorizationError: TestDashboardError.authorization)
+        let coordinator = AppCoordinator(
+            health: live,
+            store: try SwiftDataAppStore.inMemory(),
+            cache: MemoryDashboardCache(),
+            launchArguments: ["-FixtureNoSleep"],
+            selectedDate: { "2099-01-01" }
+        )
+
+        await coordinator.refresh()
+        let firstSnapshot = try XCTUnwrap(coordinator.snapshot)
+        await coordinator.refresh()
+
+        let authorizationRequestCount = await live.authorizationRequestCount
+        let requestedDayCounts = await live.requestedDayCounts
+        XCTAssertEqual(authorizationRequestCount, 0)
+        XCTAssertTrue(requestedDayCounts.isEmpty)
+        XCTAssertEqual(firstSnapshot.selectedDate, FixtureHealthRepository.selectedDate)
+        XCTAssertEqual(firstSnapshot.health?.source, "fixture")
+        XCTAssertEqual(coordinator.snapshot, firstSnapshot)
+        guard case .fresh = coordinator.freshness else {
+            return XCTFail("Expected no-sleep fixture refresh to finish with deterministic data")
+        }
+    }
+
+    @MainActor
     func testFixtureAppDependenciesSkipLiveHealthAndStartWithIsolatedMemoryState() async throws {
         var liveHealthConstructions = 0
         let first = AppLaunchDependencies.make(
@@ -1776,6 +1883,24 @@ final class DashboardDomainTests: XCTestCase {
         XCTAssertNil(initialCache)
         try first.store.saveProfile(profile(sleepTargetMinutes: 420))
         XCTAssertEqual(try second.store.loadProfile(), .default)
+    }
+
+    @MainActor
+    func testNoSleepArgumentAloneConstructsOnlyFixtureDependencies() async throws {
+        var liveHealthConstructions = 0
+        let dependencies = AppLaunchDependencies.make(
+            launchArguments: ["-FixtureNoSleep"],
+            liveHealth: {
+                liveHealthConstructions += 1
+                return ControlledHealthRepository()
+            }
+        )
+
+        XCTAssertEqual(liveHealthConstructions, 0)
+        XCTAssertTrue(dependencies.health is FixtureHealthRepository)
+        XCTAssertTrue(dependencies.cache is MemoryDashboardCache)
+        let initialCache = await dependencies.cache.load()
+        XCTAssertNil(initialCache)
     }
 
     func testMissingActivityFixturePreservesObservedZeroButMarksMissingSelectionUnavailable() async throws {
@@ -1912,6 +2037,48 @@ final class DashboardDomainTests: XCTestCase {
         assertSendable(FixtureHealthRepository.self)
         assertSendable(ControlledHealthRepository.self)
     }
+
+    @MainActor
+    private func waitUntil(
+        _ condition: @escaping @MainActor () -> Bool,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        for _ in 0..<1_000 {
+            if condition() { return }
+            await Task.yield()
+        }
+        XCTFail("Timed out waiting for coordinator state", file: file, line: line)
+    }
+
+    @MainActor
+    private func waitUntilRequested(
+        _ health: ControlledHealthRepository,
+        dayCount: Int,
+        occurrence: Int,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        for _ in 0..<1_000 {
+            let requestedDayCounts = await health.requestedDayCounts
+            if requestedDayCounts.count >= occurrence {
+                XCTAssertEqual(requestedDayCounts[occurrence - 1], dayCount, file: file, line: line)
+                return
+            }
+            await Task.yield()
+        }
+        XCTFail("Timed out waiting for Health request \(occurrence)", file: file, line: line)
+    }
+
+    @MainActor
+    private func hasForegroundRefreshOwner(_ coordinator: AppCoordinator) -> Bool {
+        guard let owner = Mirror(reflecting: coordinator).children.first(where: {
+            $0.label == "foregroundRefreshTask"
+        })?.value else {
+            return false
+        }
+        return !Mirror(reflecting: owner).children.isEmpty
+    }
 }
 
 private actor ControlledHealthRepository: HealthDataProviding {
@@ -1964,7 +2131,9 @@ private actor ControlledHealthRepository: HealthDataProviding {
     }
 
     func resumeRequest(occurrence: Int, with result: Result<[HealthSummary], Error>) {
-        guard let request = pending.removeValue(forKey: occurrence) else { return }
+        guard let request = pending.removeValue(forKey: occurrence) else {
+            preconditionFailure("Health request \(occurrence) was already resumed or was never pending")
+        }
         request.continuation.resume(with: result)
     }
 

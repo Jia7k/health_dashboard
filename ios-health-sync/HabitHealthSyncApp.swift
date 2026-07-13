@@ -14,6 +14,7 @@ struct AppLaunchDependencies {
     ) -> AppLaunchDependencies {
         let fixtureMode = launchArguments.contains("-FixtureDashboard")
             || launchArguments.contains("-FixtureMissingActivity")
+            || launchArguments.contains("-FixtureNoSleep")
 
         if fixtureMode {
             do {

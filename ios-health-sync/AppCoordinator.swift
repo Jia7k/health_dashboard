@@ -29,6 +29,7 @@ final class AppCoordinator: ObservableObject {
     ) {
         fixtureMode = launchArguments.contains("-FixtureDashboard")
             || launchArguments.contains("-FixtureMissingActivity")
+            || launchArguments.contains("-FixtureNoSleep")
         if fixtureMode {
             let mode: FixtureHealthRepository.Mode = launchArguments.contains("-FixtureMissingActivity")
                 ? .missingActivity

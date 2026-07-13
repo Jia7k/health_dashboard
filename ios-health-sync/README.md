@@ -15,9 +15,9 @@ Use an iPhone 17 Pro simulator for deterministic UI work. In the scheme's **Run 
 - `-FixtureDashboard` uses synthetic 30-day Health data, an in-memory SwiftData store, and an in-memory dashboard cache. It never asks HealthKit for authorization.
 - `-ResetFixtureStore` reseeds the deterministic fixture quests for a clean UI-test launch. Fixture state is isolated from production iPhone data.
 - `-FixtureMissingActivity` uses the fixture dashboard while marking selected-day steps and exercise as missing rather than zero.
-- `-FixtureNoSleep` keeps the fixture repository but presents the Sleep view's missing-data mode.
+- `-FixtureNoSleep` works alone: it uses fixture-only dependencies and presents the Sleep view's missing-data mode.
 
-The standard fixture and missing-activity modes are covered by automated tests. The reset argument is normally paired with `-FixtureDashboard`.
+The standard, missing-activity, and no-sleep fixture modes are covered by automated tests. The reset argument is normally paired with `-FixtureDashboard`.
 
 ### Physical iPhone
 
