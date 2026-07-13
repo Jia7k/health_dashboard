@@ -363,7 +363,11 @@ final class DashboardDomainTests: XCTestCase {
         let configuration = try XCTUnwrap(container.configurations.first)
 
         XCTAssertEqual(AppSchemaV1.versionIdentifier, Schema.Version(1, 0, 0))
-        XCTAssertEqual(AppMigrationPlan.schemas.count, 1)
+        XCTAssertEqual(AppSchemaV2.versionIdentifier, Schema.Version(2, 0, 0))
+        XCTAssertEqual(AppMigrationPlan.schemas.count, 2)
+        XCTAssertTrue(AppMigrationPlan.schemas.contains { $0.versionIdentifier == AppSchemaV1.versionIdentifier })
+        XCTAssertTrue(AppMigrationPlan.schemas.contains { $0.versionIdentifier == AppSchemaV2.versionIdentifier })
+        XCTAssertEqual(AppMigrationPlan.stages.count, 1)
         XCTAssertEqual(AppModelContainer.storageMode, .localOnly)
         XCTAssertTrue(configuration.isStoredInMemoryOnly)
         XCTAssertNil(configuration.cloudKitContainerIdentifier)
