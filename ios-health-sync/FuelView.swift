@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 struct FuelView: View {
@@ -76,11 +77,20 @@ struct FuelView: View {
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("fuel.range")
-            Text(goalText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .fixedSize(horizontal: false, vertical: true)
+            if let goalPresentation = FuelGoalPresentation(nutrition: nutrition) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(goalPresentation.text)
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                    ProgressView(value: goalPresentation.progress)
+                        .tint(.orange)
+                        .accessibilityLabel("Fuel target progress")
+                        .accessibilityValue(goalPresentation.accessibilityValue)
+                        .accessibilityIdentifier("fuel.goalProgress")
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -171,10 +181,6 @@ struct FuelView: View {
             .accessibilityIdentifier("fuel.sync")
     }
 
-    private var goalText: String {
-        nutrition.goal.map { "Goal: \($0) kcal" } ?? "Goal not set"
-    }
-
     private var provenanceText: String {
         switch nutrition.provenance {
         case .healthKit: return "Health"
@@ -221,6 +227,37 @@ struct FuelView: View {
 
     private func formatted(_ value: Double) -> String {
         value.rounded() == value ? String(Int(value)) : String(format: "%.1f", value)
+    }
+}
+
+struct FuelGoalPresentation: Equatable {
+    let current: Int
+    let goal: Int
+
+    init?(nutrition: DailyNutrition) {
+        guard let goal = nutrition.goal, goal > 0 else { return nil }
+        current = nutrition.values.caloriesBest
+        self.goal = goal
+    }
+
+    var progress: Double {
+        min(max(Double(current) / Double(goal), 0), 1)
+    }
+
+    var overage: Int {
+        max(current - goal, 0)
+    }
+
+    var text: String {
+        let summary = "\(current.formatted()) of \(goal.formatted()) kcal"
+        guard overage > 0 else { return summary }
+        return "\(summary) - \(overage.formatted()) kcal over"
+    }
+
+    var accessibilityValue: String {
+        let summary = "\(current.formatted()) of \(goal.formatted()) kilocalories"
+        guard overage > 0 else { return summary }
+        return "\(summary), \(overage.formatted()) kilocalories over goal"
     }
 }
 

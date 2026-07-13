@@ -1150,6 +1150,92 @@ final class NutritionTests: XCTestCase {
         XCTAssertEqual(profile.dailyNutrition(meals: [Meal.fixture()]).goal, 2_250)
     }
 
+    func testCalorieGoalInputAcceptsBlankAndInclusiveWholeNumberBounds() {
+        XCTAssertEqual(CalorieGoalInput.parse(""), .success(nil))
+        XCTAssertEqual(CalorieGoalInput.parse("500"), .success(500))
+        XCTAssertEqual(CalorieGoalInput.parse("10000"), .success(10_000))
+    }
+
+    func testCalorieGoalInputRejectsOutOfRangeAndNonWholeValues() {
+        for value in ["499", "10001", "2250.5", "two thousand"] {
+            XCTAssertEqual(
+                CalorieGoalInput.parse(value),
+                .failure(.invalid),
+                "Expected \(value) to be invalid"
+            )
+        }
+    }
+
+    @MainActor
+    func testCalorieGoalSetAndClearSurviveReopenWithoutChangingOtherProfileValues() throws {
+        let locations = try temporaryStoreLocations()
+        defer { try? FileManager.default.removeItem(at: locations.directory) }
+        var expected = AppProfile.default
+        expected.sleepTargetMinutes = 495
+        expected.birthYear = 1995
+        expected.updatedAt = Date(timeIntervalSince1970: 600)
+
+        do {
+            var profile = expected
+            profile.dailyCalorieGoal = 2_250
+            try SwiftDataAppStore(container: makeV2Container(url: locations.store)).saveProfile(profile)
+        }
+
+        do {
+            let reopened = try SwiftDataAppStore(container: makeV2Container(url: locations.store)).loadProfile()
+            XCTAssertEqual(reopened.dailyCalorieGoal, 2_250)
+            XCTAssertEqual(reopened.sleepTargetMinutes, expected.sleepTargetMinutes)
+            XCTAssertEqual(reopened.birthYear, expected.birthYear)
+
+            var cleared = reopened
+            cleared.dailyCalorieGoal = nil
+            try SwiftDataAppStore(container: makeV2Container(url: locations.store)).saveProfile(cleared)
+        }
+
+        let cleared = try SwiftDataAppStore(container: makeV2Container(url: locations.store)).loadProfile()
+        XCTAssertNil(cleared.dailyCalorieGoal)
+        XCTAssertEqual(cleared.sleepTargetMinutes, expected.sleepTargetMinutes)
+        XCTAssertEqual(cleared.birthYear, expected.birthYear)
+        XCTAssertEqual(cleared.scheduleType, expected.scheduleType)
+        XCTAssertEqual(cleared.heartContext, expected.heartContext)
+    }
+
+    @MainActor
+    func testDefaultProfileKeepsCalorieGoalNilWithoutInference() throws {
+        let profile = try SwiftDataAppStore.inMemory().loadProfile()
+
+        XCTAssertNil(profile.dailyCalorieGoal)
+        XCTAssertNil(profile.dailyNutrition(meals: [Meal.fixture()]).goal)
+    }
+
+    func testFuelGoalPresentationOmitsNilGoalAndCapsOverGoalProgress() throws {
+        let noGoal = DailyNutrition(values: .zero, provenance: .appMeals, goal: nil)
+        XCTAssertNil(FuelGoalPresentation(nutrition: noGoal))
+
+        let withGoal = DailyNutrition(
+            values: NutritionValues(
+                caloriesBest: 2_400,
+                caloriesLower: 2_200,
+                caloriesUpper: 2_500,
+                proteinGrams: 0,
+                carbohydrateGrams: 0,
+                fatGrams: 0,
+                fibreGrams: 0
+            ),
+            provenance: .appMeals,
+            goal: 2_250
+        )
+        let presentation = try XCTUnwrap(FuelGoalPresentation(nutrition: withGoal))
+
+        XCTAssertEqual(presentation.progress, 1)
+        XCTAssertEqual(presentation.overage, 150)
+        XCTAssertEqual(presentation.text, "2,400 of 2,250 kcal - 150 kcal over")
+        XCTAssertEqual(
+            presentation.accessibilityValue,
+            "2,400 of 2,250 kilocalories, 150 kilocalories over goal"
+        )
+    }
+
     func testMealValidationEnforcesRequiredNutritionBoundaries() {
         var valid = Meal.fixture()
         XCTAssertNoThrow(try valid.validate())

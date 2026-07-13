@@ -146,6 +146,52 @@ final class NutritionSmokeTests: XCTestCase {
         XCTAssertTrue(mealSync.label.contains("Meal sync"))
     }
 
+    func testCalorieGoalUpdatesFuelWithoutHealthRefreshThenClearRemovesIt() {
+        let app = launchNutritionFixture(extraArguments: ["-FixtureNutritionMeal"])
+        openCalorieGoal(in: app)
+        enter("2250", in: "more.calorieGoal.field", app: app)
+
+        let save = app.buttons["more.calorieGoal.save"]
+        save.scrollToVisible(in: app)
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        XCTAssertTrue(app.staticTexts["more.calorieGoal.status"].waitForExistence(timeout: 3))
+
+        app.tabBars.buttons["Today"].tap()
+        let goalProgress = app.progressIndicators["fuel.goalProgress"]
+        goalProgress.scrollToVisible(in: app)
+        XCTAssertTrue(goalProgress.waitForExistence(timeout: 3))
+        XCTAssertEqual(goalProgress.value as? String, "640 of 2,250 kilocalories")
+
+        app.tabBars.buttons["More"].tap()
+        let clear = app.buttons["more.calorieGoal.clear"]
+        clear.scrollToVisible(in: app)
+        clear.tap()
+        XCTAssertEqual(app.staticTexts["more.calorieGoal.status"].label, "Fuel target cleared")
+
+        app.tabBars.buttons["Today"].tap()
+        XCTAssertFalse(goalProgress.waitForExistence(timeout: 2))
+    }
+
+    func testCalorieGoalShowsInvalidBoundsAndDoesNotEnableSave() {
+        let app = launchNutritionFixture(extraArguments: ["-FixtureNutritionMeal"])
+        openCalorieGoal(in: app)
+
+        enter("499", in: "more.calorieGoal.field", app: app)
+        let validation = app.staticTexts["more.calorieGoal.validation"]
+        XCTAssertTrue(validation.waitForExistence(timeout: 3))
+        XCTAssertEqual(validation.label, "Enter a whole number from 500 to 10,000 kcal.")
+        XCTAssertFalse(app.buttons["more.calorieGoal.save"].isEnabled)
+
+        replace("10001", in: "more.calorieGoal.field", app: app)
+        XCTAssertTrue(validation.exists)
+        XCTAssertFalse(app.buttons["more.calorieGoal.save"].isEnabled)
+
+        app.tabBars.buttons["Today"].tap()
+        let goalProgress = app.progressIndicators["fuel.goalProgress"]
+        XCTAssertFalse(goalProgress.exists)
+    }
+
     func testLargestDynamicTypeFuelAndMealActionsDoNotOverlap() {
         let app = launchNutritionFixture(extraArguments: [
             "-UIPreferredContentSizeCategoryName",
@@ -190,6 +236,17 @@ final class NutritionSmokeTests: XCTestCase {
         )
     }
 
+    func testCaptureTask6GoalVisualQA() throws {
+        try captureTask6Screenshots(suffix: "standard", extraArguments: [])
+        try captureTask6Screenshots(
+            suffix: "ax3",
+            extraArguments: [
+                "-UIPreferredContentSizeCategoryName",
+                "UICTContentSizeCategoryAccessibilityXXXL"
+            ]
+        )
+    }
+
     private func launchNutritionFixture(extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
@@ -213,6 +270,13 @@ final class NutritionSmokeTests: XCTestCase {
         XCTAssertTrue(manualEntry.waitForExistence(timeout: 3))
         manualEntry.tap()
         XCTAssertTrue(app.navigationBars["Manual Entry"].waitForExistence(timeout: 3))
+    }
+
+    private func openCalorieGoal(in app: XCUIApplication) {
+        app.tabBars.buttons["More"].tap()
+        let field = app.textFields["more.calorieGoal.field"]
+        field.scrollToVisible(in: app)
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
     }
 
     private func addMeal(
@@ -248,6 +312,32 @@ final class NutritionSmokeTests: XCTestCase {
         XCTAssertTrue(mealName.waitForExistence(timeout: 3))
         Thread.sleep(forTimeInterval: 0.5)
         try writeScreenshot(app.screenshot(), name: "task5-meals-\(suffix).png")
+        app.terminate()
+    }
+
+    private func captureTask6Screenshots(suffix: String, extraArguments: [String]) throws {
+        let app = launchNutritionFixture(extraArguments: extraArguments + ["-FixtureNutritionMeal"])
+        openCalorieGoal(in: app)
+        enter("2250", in: "more.calorieGoal.field", app: app)
+        let save = app.buttons["more.calorieGoal.save"]
+        save.scrollToVisible(in: app)
+        XCTAssertTrue(save.isHittable)
+        save.tap()
+        let clear = app.buttons["more.calorieGoal.clear"]
+        clear.scrollToVisible(in: app)
+        XCTAssertTrue(clear.isHittable)
+        XCTAssertFalse(save.frame.intersects(clear.frame))
+        Thread.sleep(forTimeInterval: 0.5)
+        try writeScreenshot(app.screenshot(), name: "task6-more-\(suffix).png")
+
+        app.tabBars.buttons["Today"].tap()
+        let goalProgress = app.progressIndicators["fuel.goalProgress"]
+        goalProgress.scrollToVisible(in: app)
+        XCTAssertTrue(goalProgress.waitForExistence(timeout: 3))
+        let range = app.staticTexts["fuel.range"]
+        XCTAssertFalse(goalProgress.frame.intersects(range.frame))
+        Thread.sleep(forTimeInterval: 0.5)
+        try writeScreenshot(app.screenshot(), name: "task6-fuel-\(suffix).png")
         app.terminate()
     }
 

@@ -4,9 +4,14 @@ import SwiftUI
 struct MoreView: View {
     @ObservedObject var coordinator: AppCoordinator
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var sleepTargetMinutes = AppProfile.default.sleepTargetMinutes
     @State private var savedTargetMinutes: Int?
+    @State private var calorieGoalText = ""
+    @State private var calorieGoalStatus: String?
+    @State private var isUpdatingCalorieGoalProgrammatically = false
     @State private var errorMessage: String?
+    @FocusState private var isCalorieGoalFocused: Bool
 
     var body: some View {
         NavigationStack {
@@ -15,6 +20,7 @@ struct MoreView: View {
                     trendsBand
                     healthBand
                     sleepTargetBand
+                    calorieGoalBand
                     aboutBand
                     disclaimerBand
                 }
@@ -24,6 +30,12 @@ struct MoreView: View {
             .navigationTitle("More")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { isCalorieGoalFocused = false }
+                }
+            }
             .task { loadProfile() }
             .alert("Settings update failed", isPresented: showsError) {
                 Button("OK", role: .cancel) { errorMessage = nil }
@@ -126,7 +138,7 @@ struct MoreView: View {
             .accessibilityValue(targetAccessibilityValue)
             .accessibilityIdentifier("more.sleepTarget")
 
-            Button("Save sleep target") { saveProfile() }
+            Button("Save sleep target") { saveSleepTarget() }
                 .buttonStyle(.bordered)
                 .frame(maxWidth: .infinity, minHeight: 44)
             if savedTargetMinutes == sleepTargetMinutes {
@@ -142,6 +154,91 @@ struct MoreView: View {
         .accessibilityIdentifier("more.profile")
     }
 
+    private var calorieGoalBand: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Fuel target", systemImage: "flame.fill")
+                .font(.headline)
+                .foregroundStyle(.orange)
+            Text("A display target you choose, not a recommendation.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextField("Daily calories", text: $calorieGoalText)
+                .keyboardType(.numberPad)
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .focused($isCalorieGoalFocused)
+                .accessibilityLabel("Daily calorie goal")
+                .accessibilityIdentifier("more.calorieGoal.field")
+                .onChange(of: calorieGoalText) { _, _ in
+                    if isUpdatingCalorieGoalProgrammatically {
+                        isUpdatingCalorieGoalProgrammatically = false
+                    } else {
+                        calorieGoalStatus = nil
+                    }
+                }
+
+            if let validationMessage = calorieGoalValidationMessage {
+                Label(validationMessage, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(MorePalette.coral)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("more.calorieGoal.validation")
+            }
+
+            calorieGoalActions
+
+            if let calorieGoalStatus {
+                Label(calorieGoalStatus, systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.mint)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("more.calorieGoal.status")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color(uiColor: .tertiarySystemBackground))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("more.calorieGoal")
+    }
+
+    @ViewBuilder
+    private var calorieGoalActions: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: 8) {
+                calorieGoalSaveButton
+                calorieGoalClearButton
+            }
+        } else {
+            HStack(spacing: 12) {
+                calorieGoalSaveButton
+                calorieGoalClearButton
+            }
+        }
+    }
+
+    private var calorieGoalSaveButton: some View {
+        Button(action: saveCalorieGoal) {
+            Label("Save", systemImage: "checkmark")
+                .frame(minHeight: 44)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(.orange)
+        .foregroundStyle(.black)
+        .disabled(calorieGoalValidationMessage != nil)
+        .accessibilityIdentifier("more.calorieGoal.save")
+    }
+
+    private var calorieGoalClearButton: some View {
+        Button(action: clearCalorieGoal) {
+            Label("Clear", systemImage: "xmark")
+                .frame(minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("more.calorieGoal.clear")
+    }
+
     private var aboutBand: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("About", systemImage: "info.circle")
@@ -152,7 +249,7 @@ struct MoreView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(Color(uiColor: .tertiarySystemBackground))
+        .background(Color(uiColor: .secondarySystemBackground))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("more.about")
     }
@@ -167,7 +264,7 @@ struct MoreView: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(Color(uiColor: .secondarySystemBackground))
+        .background(Color(uiColor: .tertiarySystemBackground))
         .accessibilityIdentifier("more.disclaimer")
     }
 
@@ -207,6 +304,15 @@ struct MoreView: View {
         return coordinator.meals.isEmpty ? "No meals" : "Current"
     }
 
+    private var calorieGoalValidationMessage: String? {
+        switch CalorieGoalInput.parse(calorieGoalText) {
+        case .success:
+            return nil
+        case .failure:
+            return "Enter a whole number from 500 to 10,000 kcal."
+        }
+    }
+
     private var showsError: Binding<Bool> {
         Binding(
             get: { errorMessage != nil },
@@ -237,13 +343,16 @@ struct MoreView: View {
 
     private func loadProfile() {
         do {
-            sleepTargetMinutes = try store.loadProfile().sleepTargetMinutes
+            let profile = try store.loadProfile()
+            sleepTargetMinutes = profile.sleepTargetMinutes
+            calorieGoalText = profile.dailyCalorieGoal.map(String.init) ?? ""
+            calorieGoalStatus = nil
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    private func saveProfile() {
+    private func saveSleepTarget() {
         do {
             var profile = try store.loadProfile()
             profile.sleepTargetMinutes = sleepTargetMinutes
@@ -254,6 +363,52 @@ struct MoreView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func saveCalorieGoal() {
+        guard case let .success(goal) = CalorieGoalInput.parse(calorieGoalText) else { return }
+        persistCalorieGoal(goal)
+    }
+
+    private func clearCalorieGoal() {
+        persistCalorieGoal(nil)
+    }
+
+    private func persistCalorieGoal(_ goal: Int?) {
+        do {
+            var profile = try store.loadProfile()
+            profile.dailyCalorieGoal = goal
+            profile.updatedAt = Date()
+            try store.saveProfile(profile)
+            let updatedText = goal.map(String.init) ?? ""
+            if calorieGoalText != updatedText {
+                isUpdatingCalorieGoalProgrammatically = true
+                calorieGoalText = updatedText
+            }
+            calorieGoalStatus = goal == nil ? "Fuel target cleared" : "Fuel target saved"
+            coordinator.reloadLocalNutrition()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+enum CalorieGoalInput {
+    enum ValidationError: Error, Equatable {
+        case invalid
+    }
+
+    static func parse(_ text: String) -> Result<Int?, ValidationError> {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .success(nil) }
+        guard
+            trimmed.unicodeScalars.allSatisfy({ CharacterSet.decimalDigits.contains($0) }),
+            let goal = Int(trimmed),
+            (500...10_000).contains(goal)
+        else {
+            return .failure(.invalid)
+        }
+        return .success(goal)
     }
 }
 
