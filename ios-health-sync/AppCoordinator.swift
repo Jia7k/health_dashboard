@@ -24,12 +24,13 @@ final class AppCoordinator: ObservableObject {
     private let fixtureMode: Bool
     private let now: () -> Date
     private let selectedDate: () -> String
+    private let nutritionTimeZone: () -> TimeZone
     private var lastSuccessfulAt: Date?
     private var refreshTask: Task<Void, Never>?
     private var refreshToken: UInt64 = 0
     private var foregroundRefreshTask: Task<Void, Never>?
     private var foregroundRefreshToken: UInt64 = 0
-    private var dietaryHealthSnapshot: DietaryHealthSnapshot?
+    private var dietaryHealthSnapshot: ContextualDietaryHealthSnapshot?
     private var nutritionReadTask: Task<Void, Never>?
     private var nutritionGeneration: UInt64 = 0
     private var reconciliationTasks: [UUID: Task<Void, Never>] = [:]
@@ -44,7 +45,8 @@ final class AppCoordinator: ObservableObject {
         reconciler: MealHealthKitReconciler? = nil,
         launchArguments: [String] = ProcessInfo.processInfo.arguments,
         now: @escaping () -> Date = { Date() },
-        selectedDate: @escaping () -> String = { AppCoordinator.localDate() }
+        selectedDate: @escaping () -> String = { AppCoordinator.localDate() },
+        nutritionTimeZone: @escaping () -> TimeZone = { .current }
     ) {
         fixtureMode = launchArguments.contains("-FixtureDashboard")
             || launchArguments.contains("-FixtureMissingActivity")
@@ -69,6 +71,7 @@ final class AppCoordinator: ObservableObject {
         self.nutritionHealth = nutritionHealth
         self.reconciler = reconciler
         self.now = now
+        self.nutritionTimeZone = nutritionTimeZone
         if fixtureMode {
             self.selectedDate = { FixtureHealthRepository.selectedDate }
         } else {
@@ -136,6 +139,13 @@ final class AppCoordinator: ObservableObject {
             let activeMeals = try mealStore.allMeals()
             let goal = try store.loadProfile().dailyCalorieGoal
             let mealDate = selectedDate()
+            let queryContext = NutritionQueryContext(
+                mealDate: mealDate,
+                timeZone: nutritionTimeZone()
+            )
+            let matchingHealthSnapshot = dietaryHealthSnapshot.flatMap {
+                $0.context == queryContext ? $0.snapshot : nil
+            }
             let tombstoneIDs = Set(try mealStore.tombstones().map(\.id))
             let pendingDeletedMeals = try mealStore.pendingHealthKitMeals().filter {
                 $0.status == .deleted
@@ -147,7 +157,7 @@ final class AppCoordinator: ObservableObject {
             pendingMealDeletions = pendingDeletedMeals
             dailyNutrition = NutritionAggregator.daily(
                 meals: activeMeals.filter { $0.mealDate == mealDate },
-                health: dietaryHealthSnapshot,
+                health: matchingHealthSnapshot,
                 goal: goal,
                 tombstoneIDs: tombstoneIDs,
                 pendingTombstoneIDs: selectedPendingTombstoneIDs
@@ -211,12 +221,19 @@ final class AppCoordinator: ObservableObject {
         guard let nutritionHealth else { return }
         invalidateNutritionRead()
         let generation = nutritionGeneration
-        let date = Self.date(from: selectedDate()) ?? now()
+        let context = NutritionQueryContext(
+            mealDate: selectedDate(),
+            timeZone: nutritionTimeZone()
+        )
+        guard let date = Self.date(from: context.mealDate, timeZone: context.timeZone) else {
+            nutritionErrorMessage = NutritionCoordinatorError.invalidMealDate(context.mealDate).localizedDescription
+            return
+        }
         let task = Task { @MainActor [weak self] in
             do {
                 let snapshot = try await nutritionHealth.dietarySnapshot(for: date)
                 guard !Task.isCancelled else { return }
-                self?.finishNutritionRead(snapshot, generation: generation)
+                self?.finishNutritionRead(snapshot, context: context, generation: generation)
             } catch is CancellationError {
                 return
             } catch {
@@ -232,9 +249,16 @@ final class AppCoordinator: ObservableObject {
         nutritionReadTask = nil
     }
 
-    private func finishNutritionRead(_ snapshot: DietaryHealthSnapshot, generation: UInt64) {
+    private func finishNutritionRead(
+        _ snapshot: DietaryHealthSnapshot,
+        context: NutritionQueryContext,
+        generation: UInt64
+    ) {
         guard generation == nutritionGeneration else { return }
-        dietaryHealthSnapshot = snapshot
+        dietaryHealthSnapshot = ContextualDietaryHealthSnapshot(
+            context: context,
+            snapshot: snapshot
+        )
         nutritionErrorMessage = nil
         nutritionReadTask = nil
         reloadLocalNutrition()
@@ -342,21 +366,41 @@ final class AppCoordinator: ObservableObject {
         return formatter.string(from: Date())
     }
 
-    nonisolated private static func date(from localDate: String) -> Date? {
+    nonisolated private static func date(from localDate: String, timeZone: TimeZone) -> Date? {
         let formatter = DateFormatter()
         formatter.calendar = .current
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = .current
+        formatter.timeZone = timeZone
         formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.date(from: localDate)
+        formatter.isLenient = false
+        guard let date = formatter.date(from: localDate), formatter.string(from: date) == localDate else {
+            return nil
+        }
+        return date
     }
+}
+
+private struct NutritionQueryContext: Equatable {
+    let mealDate: String
+    let timeZone: TimeZone
+}
+
+private struct ContextualDietaryHealthSnapshot {
+    let context: NutritionQueryContext
+    let snapshot: DietaryHealthSnapshot
 }
 
 private enum NutritionCoordinatorError: LocalizedError {
     case dependenciesUnavailable
+    case invalidMealDate(String)
 
     var errorDescription: String? {
-        "Meal tracking is unavailable. Relaunch the app and try again."
+        switch self {
+        case .dependenciesUnavailable:
+            return "Meal tracking is unavailable. Relaunch the app and try again."
+        case .invalidMealDate(let mealDate):
+            return "Nutrition data cannot be loaded for invalid date \(mealDate)."
+        }
     }
 }
 

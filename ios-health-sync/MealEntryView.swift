@@ -45,18 +45,26 @@ struct CalorieRangeFieldState {
     mutating func beginEditing(virtualValue: String) {
         guard overrideValue == nil else { return }
         virtualValueToStrip = virtualValue
-        overrideValue = ""
+    }
+
+    mutating func endEditing() {
+        virtualValueToStrip = nil
     }
 
     mutating func update(_ updatedValue: String, virtualValue: String) {
         if let virtualValueToStrip {
-            overrideValue = updatedValue.isEmpty
-                ? ""
-                : CalorieRangeInput.firstEditValue(
-                    updatedValue,
-                    replacingVirtualValue: virtualValueToStrip
-                )
-            if !updatedValue.isEmpty {
+            guard updatedValue != virtualValueToStrip else { return }
+            guard !updatedValue.isEmpty else {
+                overrideValue = ""
+                self.virtualValueToStrip = nil
+                return
+            }
+            let strippedValue = CalorieRangeInput.firstEditValue(
+                updatedValue,
+                replacingVirtualValue: virtualValueToStrip
+            )
+            overrideValue = strippedValue
+            if strippedValue == updatedValue {
                 self.virtualValueToStrip = nil
             }
             return
@@ -73,7 +81,7 @@ struct CalorieRangeFieldState {
             return
         }
         overrideValue = firstEdit
-        if updatedValue.isEmpty {
+        if firstEdit != updatedValue {
             virtualValueToStrip = virtualValue
         }
     }
@@ -156,7 +164,13 @@ struct MealEntryView: View {
             }
             .navigationTitle(originalMeal == nil ? "Manual Entry" : "Edit meal")
             .navigationBarTitleDisplayMode(.inline)
-            .onChange(of: focusedField) { _, field in
+            .onChange(of: focusedField) { previousField, field in
+                if previousField == .lower {
+                    lowerCaloriesInput.endEditing()
+                }
+                if previousField == .upper {
+                    upperCaloriesInput.endEditing()
+                }
                 guard field != nil else { return }
                 showsValidation = true
                 if field == .lower {

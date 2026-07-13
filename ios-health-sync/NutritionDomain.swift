@@ -73,8 +73,7 @@ extension Meal {
         guard Self.isCanonicalLocalDate(mealDate) else {
             throw MealValidationError.invalidMealDate
         }
-        guard nutrition.caloriesLower <= nutrition.caloriesBest,
-              nutrition.caloriesBest <= nutrition.caloriesUpper,
+        guard Self.hasValidCalorieRange(nutrition),
               status != .confirmed || (1...10_000).contains(nutrition.caloriesBest) else {
             throw MealValidationError.invalidCalories
         }
@@ -91,10 +90,21 @@ extension Meal {
             guard !item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw MealValidationError.invalidItemName
             }
+            guard Self.hasValidCalorieRange(item.nutrition) else {
+                throw MealValidationError.invalidCalories
+            }
             guard Self.hasValidMacros(item.nutrition) else {
                 throw MealValidationError.invalidMacros
             }
         }
+    }
+
+    private static func hasValidCalorieRange(_ values: NutritionValues) -> Bool {
+        values.caloriesLower >= 0
+            && values.caloriesBest >= 0
+            && values.caloriesUpper >= 0
+            && values.caloriesLower <= values.caloriesBest
+            && values.caloriesBest <= values.caloriesUpper
     }
 
     private static func hasValidMacros(_ values: NutritionValues) -> Bool {

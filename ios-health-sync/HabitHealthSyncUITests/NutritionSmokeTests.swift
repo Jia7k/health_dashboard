@@ -50,6 +50,23 @@ final class NutritionSmokeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["10,000-12,000 estimated range"].exists)
     }
 
+    func testUntouchedRangeFocusAndBlurKeepsFollowingBest() {
+        let app = launchNutritionFixture()
+        openManualEntry(in: app)
+        enter("Focus-only snack", in: "Meal name", app: app)
+        enter("650", in: "Best calories", app: app)
+        XCTAssertEqual(app.textFields["Lower calories"].value as? String, "650")
+        XCTAssertEqual(app.textFields["Upper calories"].value as? String, "650")
+
+        focusAndBlur("Lower calories", app: app)
+        focusAndBlur("Upper calories", app: app)
+        replace("700", in: "Best calories", app: app)
+
+        XCTAssertEqual(app.textFields["Lower calories"].value as? String, "700")
+        XCTAssertEqual(app.textFields["Upper calories"].value as? String, "700")
+        XCTAssertTrue(app.buttons["Confirm meal"].isEnabled)
+    }
+
     func testHealthKitFailureRemainsVisibleAndRetryDoesNotDuplicateMeal() {
         let app = launchNutritionFixture(extraArguments: ["-FixtureNutritionHealthKitFailure"])
         addMeal(named: "Retry lunch", best: "480", lower: "430", upper: "540", in: app)
@@ -260,6 +277,16 @@ final class NutritionSmokeTests: XCTestCase {
         if done.exists {
             done.tap()
         }
+    }
+
+    private func focusAndBlur(_ field: String, app: XCUIApplication) {
+        let textField = app.textFields[field]
+        textField.scrollToVisible(in: app)
+        XCTAssertTrue(textField.isHittable, "Field is not hittable: \(field)")
+        textField.tap()
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 2))
+        done.tap()
     }
 }
 

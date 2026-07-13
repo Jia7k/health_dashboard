@@ -809,6 +809,119 @@ final class NutritionTests: XCTestCase {
     }
 
     @MainActor
+    func testDietarySnapshotDoesNotCrossSelectedLocalDayWhenReplacementReadFails() async throws {
+        let container = try AppModelContainer.makeInMemory()
+        let mealStore = SwiftDataMealStore(container: container)
+        var selectedDate = "2026-07-10"
+        let timeZone = TimeZone(secondsFromGMT: 0)!
+        var nextDayMeal = Meal.fixture(
+            id: UUID(uuidString: "00000000-0000-4000-8000-00000000010a")!,
+            status: .confirmed,
+            best: 300,
+            lower: 250,
+            upper: 350
+        )
+        nextDayMeal.mealDate = "2026-07-11"
+        nextDayMeal.items[0].nutrition = nextDayMeal.nutrition
+        try mealStore.save(nextDayMeal)
+        let nutritionHealth = ControlledDietaryReadProvider(
+            existing: [.foreign(type: .energy, value: 100)],
+            failedDietaryCalls: [2]
+        )
+        let coordinator = AppCoordinator(
+            health: FixtureHealthRepository(),
+            store: SwiftDataAppStore(container: container),
+            cache: MemoryDashboardCache(),
+            mealStore: mealStore,
+            nutritionHealth: nutritionHealth,
+            launchArguments: [],
+            selectedDate: { selectedDate },
+            nutritionTimeZone: { timeZone }
+        )
+
+        coordinator.refreshNutrition()
+        await waitUntilNutrition { nutritionHealth.dietaryCalls == 1 }
+        await waitUntilNutrition { coordinator.dailyNutrition.values.caloriesBest == 100 }
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesLower, 100)
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesUpper, 100)
+        XCTAssertEqual(coordinator.dailyNutrition.provenance, .healthKit)
+
+        selectedDate = nextDayMeal.mealDate
+        coordinator.reloadLocalNutrition()
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesLower, 250)
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesBest, 300)
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesUpper, 350)
+        XCTAssertEqual(coordinator.dailyNutrition.provenance, .appMeals)
+
+        coordinator.refreshNutrition()
+        await waitUntilNutrition {
+            nutritionHealth.dietaryCalls == 2 && coordinator.nutritionErrorMessage != nil
+        }
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesLower, 250)
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesBest, 300)
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesUpper, 350)
+        XCTAssertEqual(coordinator.dailyNutrition.provenance, .appMeals)
+        XCTAssertEqual(coordinator.nutritionErrorMessage, "Synthetic dietary query failure")
+    }
+
+    @MainActor
+    func testDietarySnapshotRequiresMatchingLocalTimeZoneContext() async throws {
+        let container = try AppModelContainer.makeInMemory()
+        let mealStore = SwiftDataMealStore(container: container)
+        var timeZone = TimeZone(secondsFromGMT: 0)!
+        var meal = Meal.fixture(
+            id: UUID(uuidString: "00000000-0000-4000-8000-00000000010b")!,
+            status: .confirmed,
+            best: 300,
+            lower: 250,
+            upper: 350
+        )
+        meal.mealDate = "2026-07-10"
+        meal.items[0].nutrition = meal.nutrition
+        try mealStore.save(meal)
+        let nutritionHealth = ControlledDietaryReadProvider(
+            existing: [.foreign(type: .energy, value: 100)]
+        )
+        let coordinator = AppCoordinator(
+            health: FixtureHealthRepository(),
+            store: SwiftDataAppStore(container: container),
+            cache: MemoryDashboardCache(),
+            mealStore: mealStore,
+            nutritionHealth: nutritionHealth,
+            launchArguments: [],
+            selectedDate: { meal.mealDate },
+            nutritionTimeZone: { timeZone }
+        )
+
+        coordinator.refreshNutrition()
+        await waitUntilNutrition { coordinator.dailyNutrition.values.caloriesBest == 400 }
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesLower, 350)
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesUpper, 450)
+        XCTAssertEqual(coordinator.dailyNutrition.provenance, .healthKitPlusPending)
+
+        timeZone = TimeZone(secondsFromGMT: 8 * 60 * 60)!
+        coordinator.reloadLocalNutrition()
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesLower, 250)
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesBest, 300)
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesUpper, 350)
+        XCTAssertEqual(coordinator.dailyNutrition.provenance, .appMeals)
+
+        nutritionHealth.replaceExisting(with: [.foreign(type: .energy, value: 200)])
+        coordinator.refreshNutrition()
+        await waitUntilNutrition { coordinator.dailyNutrition.values.caloriesBest == 500 }
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesLower, 450)
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesUpper, 550)
+        XCTAssertEqual(coordinator.dailyNutrition.provenance, .healthKitPlusPending)
+        XCTAssertEqual(
+            nutritionHealth.dietaryQueryDates,
+            [
+                Date(timeIntervalSince1970: 1_783_641_600),
+                Date(timeIntervalSince1970: 1_783_612_800)
+            ]
+        )
+    }
+
+    @MainActor
     func testDashboardRefreshCompletesWhileDietaryReadIsSuspended() async throws {
         let container = try AppModelContainer.makeInMemory()
         let nutritionHealth = ControlledDietaryReadProvider(
@@ -949,7 +1062,57 @@ final class NutritionTests: XCTestCase {
         XCTAssertThrowsError(try valid.validate())
     }
 
-    func testVirtualCalorieRangeFirstEditKeepsOnlyUserEnteredText() {
+    func testMealValidationRejectsNegativeAggregateCalories() {
+        var meal = Meal.fixture()
+        meal.nutrition.caloriesLower = -1
+
+        XCTAssertThrowsError(try meal.validate()) { error in
+            XCTAssertEqual(error as? MealValidationError, .invalidCalories)
+        }
+    }
+
+    func testMealValidationRejectsMalformedItemCalorieRanges() {
+        var negative = Meal.fixture()
+        negative.items[0].nutrition.caloriesLower = -1
+
+        var reversedLower = Meal.fixture()
+        reversedLower.items[0].nutrition.caloriesLower = 700
+        reversedLower.items[0].nutrition.caloriesBest = 600
+
+        var reversedUpper = Meal.fixture()
+        reversedUpper.items[0].nutrition.caloriesBest = 600
+        reversedUpper.items[0].nutrition.caloriesUpper = 500
+
+        for meal in [negative, reversedLower, reversedUpper] {
+            XCTAssertThrowsError(try meal.validate()) { error in
+                XCTAssertEqual(error as? MealValidationError, .invalidCalories)
+            }
+        }
+    }
+
+    func testMealValidationAllowsConfirmedBestTenThousandAndManualUpperTwelveThousand() {
+        var meal = Meal.fixture()
+        meal.nutrition.caloriesBest = 10_000
+        meal.nutrition.caloriesLower = 9_000
+        meal.nutrition.caloriesUpper = 12_000
+        meal.items[0].nutrition = meal.nutrition
+
+        XCTAssertNoThrow(try meal.validate())
+    }
+
+    func testVirtualCalorieRangeFocusWithoutTypingKeepsFollowingBest() {
+        var field = CalorieRangeFieldState()
+
+        field.beginEditing(virtualValue: "650")
+
+        XCTAssertNil(field.overrideValue)
+        field.update("650", virtualValue: "650")
+        field.endEditing()
+        XCTAssertNil(field.overrideValue)
+        XCTAssertEqual(field.overrideValue ?? "700", "700")
+    }
+
+    func testVirtualCalorieRangeFirstEditHandlesEitherCallbackOrder() {
         XCTAssertNil(
             CalorieRangeInput.firstEditOverrideValue("650", virtualValue: "650")
         )
@@ -970,11 +1133,43 @@ final class NutritionTests: XCTestCase {
             "550"
         )
 
-        var field = CalorieRangeFieldState()
-        field.beginEditing(virtualValue: "650")
-        XCTAssertEqual(field.overrideValue, "")
-        field.update("550650", virtualValue: "650")
-        XCTAssertEqual(field.overrideValue, "550")
+        var focusFirst = CalorieRangeFieldState()
+        focusFirst.beginEditing(virtualValue: "650")
+        focusFirst.update("550650", virtualValue: "650")
+        XCTAssertEqual(focusFirst.overrideValue, "550")
+
+        var writeFirst = CalorieRangeFieldState()
+        writeFirst.update("650780", virtualValue: "650")
+        writeFirst.beginEditing(virtualValue: "650")
+        XCTAssertEqual(writeFirst.overrideValue, "780")
+    }
+
+    func testVirtualCalorieRangeStripsVirtualTextAcrossRapidSequentialWrites() {
+        var focusFirst = CalorieRangeFieldState()
+        focusFirst.beginEditing(virtualValue: "650")
+        for value in ["5650", "55650", "550650"] {
+            focusFirst.update(value, virtualValue: "650")
+        }
+        XCTAssertEqual(focusFirst.overrideValue, "550")
+
+        var writeFirst = CalorieRangeFieldState()
+        for value in ["5650", "55650", "550650"] {
+            writeFirst.update(value, virtualValue: "650")
+        }
+        XCTAssertEqual(writeFirst.overrideValue, "550")
+    }
+
+    func testVirtualCalorieRangeDeletionIsExplicitAndExplicitValueSurvivesBestChange() {
+        var deleted = CalorieRangeFieldState()
+        deleted.beginEditing(virtualValue: "650")
+        deleted.update("", virtualValue: "650")
+        XCTAssertEqual(deleted.overrideValue, "")
+
+        var explicit = CalorieRangeFieldState()
+        explicit.beginEditing(virtualValue: "650")
+        explicit.update("550650", virtualValue: "650")
+        explicit.beginEditing(virtualValue: "700")
+        XCTAssertEqual(explicit.overrideValue ?? "700", "550")
     }
 
     @MainActor
@@ -1923,6 +2118,8 @@ private final class ControlledDietaryReadProvider: NutritionHealthProviding, @un
     private var suspendedCalls: Set<Int> = []
     private var dietaryContinuations: [Int: CheckedContinuation<DietaryHealthSnapshot, Never>] = [:]
     private var dietarySnapshots: [Int: DietaryHealthSnapshot] = [:]
+    private let failedDietaryCalls: Set<Int>
+    private var recordedDietaryQueryDates: [Date] = []
     private var remainingQueryFailures: Int
     private var remainingDeleteFailures: Int
     private(set) var deleteCalls = 0
@@ -1930,11 +2127,13 @@ private final class ControlledDietaryReadProvider: NutritionHealthProviding, @un
     init(
         existing: [DietarySampleReference],
         suspendedDietaryCalls: Set<Int> = [],
+        failedDietaryCalls: Set<Int> = [],
         queryFailures: Int = 0,
         deleteFailures: Int = 0
     ) {
         self.existing = existing
         self.suspendedDietaryCalls = suspendedDietaryCalls
+        self.failedDietaryCalls = failedDietaryCalls
         remainingQueryFailures = queryFailures
         remainingDeleteFailures = deleteFailures
     }
@@ -1943,6 +2142,10 @@ private final class ControlledDietaryReadProvider: NutritionHealthProviding, @un
         let decision = try lock.withLock { () -> (call: Int, snapshot: DietaryHealthSnapshot, suspend: Bool) in
             dietaryCallCount += 1
             let call = dietaryCallCount
+            recordedDietaryQueryDates.append(date)
+            if failedDietaryCalls.contains(call) {
+                throw RecordingNutritionHealthError.query
+            }
             return (
                 call,
                 try DietarySnapshotAggregator.snapshot(from: existing),
@@ -1990,6 +2193,14 @@ private final class ControlledDietaryReadProvider: NutritionHealthProviding, @un
 
     func replaceExisting(with references: [DietarySampleReference]) {
         lock.withLock { existing = references }
+    }
+
+    var dietaryCalls: Int {
+        lock.withLock { dietaryCallCount }
+    }
+
+    var dietaryQueryDates: [Date] {
+        lock.withLock { recordedDietaryQueryDates }
     }
 
     func isDietaryCallSuspended(_ call: Int) -> Bool {
