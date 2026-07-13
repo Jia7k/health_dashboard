@@ -373,21 +373,54 @@ final class AppCoordinator: ObservableObject {
         for localDate: String,
         timeZone: TimeZone
     ) -> DateInterval? {
+        let bytes = Array(localDate.utf8)
+        let hyphen: UInt8 = 0x2D
+        let zero: UInt8 = 0x30
+        let nine: UInt8 = 0x39
+        guard bytes.count == 10,
+              bytes[4] == hyphen,
+              bytes[7] == hyphen,
+              bytes.enumerated().allSatisfy({ index, byte in
+                  index == 4 || index == 7 || (zero...nine).contains(byte)
+              }) else {
+            return nil
+        }
+
+        func component(_ range: Range<Int>) -> Int {
+            range.reduce(0) { value, index in
+                value * 10 + Int(bytes[index] - zero)
+            }
+        }
+
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
+        var components = DateComponents()
+        components.calendar = calendar
+        components.timeZone = timeZone
+        components.year = component(0..<4)
+        components.month = component(5..<7)
+        components.day = component(8..<10)
+        components.hour = 12
+
+        guard let anchor = calendar.date(from: components) else {
+            return nil
+        }
+
         let formatter = DateFormatter()
         formatter.calendar = calendar
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = timeZone
         formatter.dateFormat = "yyyy-MM-dd"
-        formatter.isLenient = false
-        guard let start = formatter.date(from: localDate),
-              formatter.string(from: start) == localDate,
-              let end = calendar.date(byAdding: .day, value: 1, to: start),
-              end > start else {
+        let resolved = calendar.dateComponents([.year, .month, .day, .hour], from: anchor)
+        guard resolved.year == components.year,
+              resolved.month == components.month,
+              resolved.day == components.day,
+              resolved.hour == components.hour,
+              formatter.string(from: anchor) == localDate,
+              let interval = calendar.dateInterval(of: .day, for: anchor) else {
             return nil
         }
-        return DateInterval(start: start, end: end)
+        return interval
     }
 }
 

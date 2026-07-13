@@ -975,6 +975,81 @@ final class NutritionTests: XCTestCase {
     }
 
     @MainActor
+    func testCoordinatorPassesSantiagoDayIntervalWhenLocalMidnightDoesNotExist() async throws {
+        let container = try AppModelContainer.makeInMemory()
+        let timeZone = try XCTUnwrap(TimeZone(identifier: "America/Santiago"))
+        let nutritionHealth = IntervalRecordingNutritionHealthProvider(
+            existing: [.foreign(type: .energy, value: 100)]
+        )
+        let coordinator = AppCoordinator(
+            health: FixtureHealthRepository(),
+            store: SwiftDataAppStore(container: container),
+            cache: MemoryDashboardCache(),
+            mealStore: SwiftDataMealStore(container: container),
+            nutritionHealth: nutritionHealth,
+            launchArguments: [],
+            selectedDate: { "2026-09-06" },
+            nutritionTimeZone: { timeZone }
+        )
+
+        coordinator.refreshNutrition()
+        await waitUntilNutrition {
+            coordinator.dailyNutrition.values.caloriesBest == 100
+                || coordinator.nutritionErrorMessage != nil
+        }
+
+        XCTAssertNil(coordinator.nutritionErrorMessage)
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesBest, 100)
+        let intervals = await nutritionHealth.capturedIntervals()
+        let interval = try XCTUnwrap(intervals.first)
+        XCTAssertEqual(interval.duration, 82_800)
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let components: Set<Calendar.Component> = [.year, .month, .day, .hour, .minute]
+        XCTAssertEqual(
+            calendar.dateComponents(components, from: interval.start),
+            DateComponents(year: 2026, month: 9, day: 6, hour: 1, minute: 0)
+        )
+        XCTAssertEqual(
+            calendar.dateComponents(components, from: interval.end),
+            DateComponents(year: 2026, month: 9, day: 7, hour: 0, minute: 0)
+        )
+    }
+
+    @MainActor
+    func testCoordinatorRejectsImpossibleAndNoncanonicalNutritionDates() async throws {
+        let container = try AppModelContainer.makeInMemory()
+        var selectedDate = "2026-09-31"
+        let nutritionHealth = IntervalRecordingNutritionHealthProvider(existing: [])
+        let coordinator = AppCoordinator(
+            health: FixtureHealthRepository(),
+            store: SwiftDataAppStore(container: container),
+            cache: MemoryDashboardCache(),
+            mealStore: SwiftDataMealStore(container: container),
+            nutritionHealth: nutritionHealth,
+            launchArguments: [],
+            selectedDate: { selectedDate },
+            nutritionTimeZone: { TimeZone(identifier: "America/Santiago")! }
+        )
+
+        coordinator.refreshNutrition()
+        XCTAssertEqual(
+            coordinator.nutritionErrorMessage,
+            "Nutrition data cannot be loaded for invalid date 2026-09-31."
+        )
+
+        selectedDate = "2026-9-06"
+        coordinator.refreshNutrition()
+        XCTAssertEqual(
+            coordinator.nutritionErrorMessage,
+            "Nutrition data cannot be loaded for invalid date 2026-9-06."
+        )
+        let intervals = await nutritionHealth.capturedIntervals()
+        XCTAssertTrue(intervals.isEmpty)
+    }
+
+    @MainActor
     func testDashboardRefreshCompletesWhileDietaryReadIsSuspended() async throws {
         let container = try AppModelContainer.makeInMemory()
         let nutritionHealth = ControlledDietaryReadProvider(
