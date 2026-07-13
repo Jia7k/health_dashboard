@@ -244,6 +244,18 @@ function upstreamError({ status, retryAfter } = {}) {
   return error;
 }
 
+class APIConnectionError extends Error {}
+
+function apiConnectionError() {
+  return new APIConnectionError("private SDK connection detail");
+}
+
+function nestedNetworkError(code = "ECONNRESET") {
+  const cause = new Error("private nested network detail");
+  cause.code = code;
+  return new Error("private connection wrapper detail", { cause });
+}
+
 async function captureError(operation) {
   let caught;
   try {
@@ -524,11 +536,14 @@ test("OpenAI sends the exact stateless structured vision request", async () => {
     "input",
     "instructions",
     "model",
+    "prompt_cache_options",
     "store",
     "text"
   ]);
   assert.equal(requestBody.model, "configured-meal-model");
   assert.equal(requestBody.store, false);
+  assert.deepEqual(requestBody.prompt_cache_options, { mode: "explicit" });
+  assert.doesNotMatch(JSON.stringify(requestBody), /prompt_cache_breakpoint/);
   assert.match(requestBody.instructions, /hidden ingredients/i);
   assert.match(requestBody.instructions, /measurement claims/i);
   assert.match(requestBody.instructions, /medical advice/i);
@@ -549,7 +564,8 @@ test("OpenAI sends the exact stateless structured vision request", async () => {
         note: DEFAULT_FIELDS.note,
         locale: DEFAULT_FIELDS.locale,
         timeZone: DEFAULT_FIELDS.timeZone,
-        mealTimestamp: DEFAULT_FIELDS.mealTimestamp
+        mealTimestamp: DEFAULT_FIELDS.mealTimestamp,
+        requestId: REQUEST_ID
       })
     }, {
       type: "input_image",
@@ -668,29 +684,45 @@ test("OpenAI schema-invalid output is rejected without retry", async () => {
   assert.equal(fake.calls.length, 1);
 });
 
-test("OpenAI retries a transport failure exactly once with the same deadline", async () => {
-  const delays = [];
-  const fake = fakeOpenAIClient(
-    upstreamError(),
-    modelResponse()
-  );
+test("OpenAI retries recognized SDK and nested Node connection failures once", async () => {
+  for (const connectionFailure of [apiConnectionError(), nestedNetworkError()]) {
+    const delays = [];
+    const fake = fakeOpenAIClient(connectionFailure, modelResponse());
+    const analyze = createOpenAIMealAnalyzer({
+      client: fake.client,
+      model: "test-model",
+      timeoutMs: 1_000,
+      sleep: async (milliseconds) => delays.push(milliseconds)
+    });
+
+    const result = await analyze(analyzerInput());
+
+    assert.equal(result.requestId, REQUEST_ID);
+    assert.equal(fake.calls.length, 2);
+    assert.deepEqual(delays, [250]);
+    assert.equal(fake.calls[0].requestOptions.signal, fake.calls[1].requestOptions.signal);
+  }
+});
+
+test("OpenAI does not retry a plain status-less programming error", async () => {
+  let sleepCalls = 0;
+  const fake = fakeOpenAIClient(upstreamError(), modelResponse());
   const analyze = createOpenAIMealAnalyzer({
     client: fake.client,
     model: "test-model",
     timeoutMs: 1_000,
-    sleep: async (milliseconds) => delays.push(milliseconds)
+    sleep: async () => { sleepCalls += 1; }
   });
 
-  const result = await analyze(analyzerInput());
+  const error = await captureError(() => analyze(analyzerInput()));
 
-  assert.equal(result.requestId, REQUEST_ID);
-  assert.equal(fake.calls.length, 2);
-  assert.deepEqual(delays, [250]);
-  assert.equal(fake.calls[0].requestOptions.signal, fake.calls[1].requestOptions.signal);
+  assert.equal(error.code, "UPSTREAM_UNAVAILABLE");
+  assert.equal(fake.calls.length, 1);
+  assert.equal(sleepCalls, 0);
 });
 
 test("OpenAI maps retry-exhausted transport failures to unavailable", async () => {
-  const fake = fakeOpenAIClient(upstreamError(), upstreamError());
+  const fake = fakeOpenAIClient(apiConnectionError(), nestedNetworkError());
   const analyze = createOpenAIMealAnalyzer({
     client: fake.client,
     model: "test-model",
@@ -798,7 +830,7 @@ test("OpenAI abort errors map to timeout without retry", async () => {
 });
 
 test("OpenAI retry delay shares the overall timeout", async () => {
-  const fake = fakeOpenAIClient(upstreamError());
+  const fake = fakeOpenAIClient(apiConnectionError());
   const analyze = createOpenAIMealAnalyzer({
     client: fake.client,
     model: "test-model",
