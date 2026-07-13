@@ -77,6 +77,74 @@ final class NutritionTests: XCTestCase {
         XCTAssertNil(NutritionMetadata.revisionValue(from: NSNumber(value: 0)))
     }
 
+    func testNutritionMetadataPreservesLargeIntegerRevisions() {
+        let largeRevision: Int64 = 9_007_199_254_740_993
+
+        if MemoryLayout<Int>.size == 8 {
+            XCTAssertEqual(
+                NutritionMetadata.revisionValue(from: NSNumber(value: largeRevision)),
+                Int(largeRevision)
+            )
+        }
+    }
+
+    func testNutritionMetadataRejectsFloatingAndOutOfRangeRevisions() {
+        XCTAssertNil(NutritionMetadata.revisionValue(from: NSNumber(value: 2.0)))
+        XCTAssertNil(NutritionMetadata.revisionValue(from: NSNumber(value: 2.5)))
+        XCTAssertNil(
+            NutritionMetadata.revisionValue(
+                from: NSNumber(value: UInt64(Int.max) + 1)
+            )
+        )
+    }
+
+    func testDietarySnapshotAggregationRejectsEnergyOverflow() {
+        let samples = [
+            DietarySampleReference(
+                sampleID: UUID(), nutrient: .energy, value: .greatestFiniteMagnitude,
+                mealID: nil, revision: nil
+            ),
+            DietarySampleReference(
+                sampleID: UUID(), nutrient: .energy, value: .greatestFiniteMagnitude,
+                mealID: nil, revision: nil
+            )
+        ]
+
+        XCTAssertThrowsError(try DietarySnapshotAggregator.snapshot(from: samples)) { error in
+            XCTAssertEqual(error as? DietarySnapshotAggregationError, .nonFiniteTotal)
+        }
+    }
+
+    func testDietarySnapshotAggregationRejectsEnergyOutsideIntBounds() {
+        let samples = [
+            DietarySampleReference(
+                sampleID: UUID(), nutrient: .energy, value: Double(Int.max),
+                mealID: nil, revision: nil
+            )
+        ]
+
+        XCTAssertThrowsError(try DietarySnapshotAggregator.snapshot(from: samples)) { error in
+            XCTAssertEqual(error as? DietarySnapshotAggregationError, .energyOutOfRange)
+        }
+    }
+
+    func testDietarySnapshotAggregationRejectsMacroOverflow() {
+        let samples = [
+            DietarySampleReference(
+                sampleID: UUID(), nutrient: .protein, value: .greatestFiniteMagnitude,
+                mealID: nil, revision: nil
+            ),
+            DietarySampleReference(
+                sampleID: UUID(), nutrient: .protein, value: .greatestFiniteMagnitude,
+                mealID: nil, revision: nil
+            )
+        ]
+
+        XCTAssertThrowsError(try DietarySnapshotAggregator.snapshot(from: samples)) { error in
+            XCTAssertEqual(error as? DietarySnapshotAggregationError, .nonFiniteTotal)
+        }
+    }
+
     func testDailyAggregateUsesConfirmedMealsAndSumsRanges() {
         let meals = [
             Meal.fixture(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, status: .confirmed, best: 500, lower: 420, upper: 620),
@@ -328,37 +396,7 @@ private struct FakeNutritionHealthProvider: NutritionHealthProviding {
     let samples: [DietarySampleReference]
 
     func dietarySnapshot(for date: Date) async throws -> DietaryHealthSnapshot {
-        var energy = 0.0
-        var totals = NutritionValues.zero
-        var revisions: [UUID: Int] = [:]
-
-        for sample in samples {
-            switch sample.nutrient {
-            case .energy:
-                energy += sample.value
-                if let mealID = sample.mealID, let revision = sample.revision, revision >= 1 {
-                    revisions[mealID] = max(revisions[mealID] ?? revision, revision)
-                }
-            case .protein:
-                totals.proteinGrams += sample.value
-            case .carbohydrate:
-                totals.carbohydrateGrams += sample.value
-            case .fat:
-                totals.fatGrams += sample.value
-            case .fibre:
-                totals.fibreGrams += sample.value
-            }
-        }
-
-        let calories = Int(energy.rounded())
-        totals.caloriesBest = calories
-        totals.caloriesLower = calories
-        totals.caloriesUpper = calories
-        return DietaryHealthSnapshot(
-            totals: totals,
-            hasAnySamples: !samples.isEmpty,
-            currentOwnedRevisions: revisions
-        )
+        try DietarySnapshotAggregator.snapshot(from: samples)
     }
 }
 

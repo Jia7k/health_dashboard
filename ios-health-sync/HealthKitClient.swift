@@ -144,11 +144,7 @@ final class HealthKitClient: @unchecked Sendable {
             references.append(contentsOf: try await dietarySamples(descriptor, for: date))
         }
 
-        return DietaryHealthSnapshot(
-            totals: dietaryTotals(from: references),
-            hasAnySamples: !references.isEmpty,
-            currentOwnedRevisions: currentOwnedRevisions(in: references)
-        )
+        return try DietarySnapshotAggregator.snapshot(from: references)
     }
 
     func summariesForRecentDays(_ count: Int) async throws -> [HealthSummary] {
@@ -304,46 +300,6 @@ final class HealthKitClient: @unchecked Sendable {
                 state.resume(returning: references)
             }
             return query
-        }
-    }
-
-    private func dietaryTotals(from references: [DietarySampleReference]) -> NutritionValues {
-        var energy = 0.0
-        var totals = NutritionValues.zero
-
-        for reference in references {
-            switch reference.nutrient {
-            case .energy:
-                energy += reference.value
-            case .protein:
-                totals.proteinGrams += reference.value
-            case .carbohydrate:
-                totals.carbohydrateGrams += reference.value
-            case .fat:
-                totals.fatGrams += reference.value
-            case .fibre:
-                totals.fibreGrams += reference.value
-            }
-        }
-
-        let calories = Int(energy.rounded())
-        totals.caloriesBest = calories
-        totals.caloriesLower = calories
-        totals.caloriesUpper = calories
-        return totals
-    }
-
-    private func currentOwnedRevisions(
-        in references: [DietarySampleReference]
-    ) -> [UUID: Int] {
-        references.reduce(into: [:]) { revisions, reference in
-            guard reference.nutrient == .energy,
-                  let mealID = reference.mealID,
-                  let revision = reference.revision,
-                  revision >= 1 else {
-                return
-            }
-            revisions[mealID] = max(revisions[mealID] ?? revision, revision)
         }
     }
 
