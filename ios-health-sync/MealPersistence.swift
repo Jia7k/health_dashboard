@@ -1,0 +1,266 @@
+import Foundation
+import SwiftData
+
+@Model
+final class StoredMealItem {
+    var id: String
+    var position: Int
+    var name: String
+    var amount: Double
+    var unit: String
+    var nutrition: NutritionValues
+    var uncertaintyNote: String?
+    var meal: StoredMeal?
+
+    init(_ item: MealItem, position: Int) {
+        id = item.id.uuidString
+        self.position = position
+        name = item.name
+        amount = item.amount
+        unit = item.unit
+        nutrition = item.nutrition
+        uncertaintyNote = item.uncertaintyNote
+        meal = nil
+    }
+
+    func update(with item: MealItem, position: Int) {
+        id = item.id.uuidString
+        self.position = position
+        name = item.name
+        amount = item.amount
+        unit = item.unit
+        nutrition = item.nutrition
+        uncertaintyNote = item.uncertaintyNote
+    }
+
+    func domainItem() throws -> MealItem {
+        guard let id = UUID(uuidString: id) else {
+            throw MealStoreError.invalidStoredMeal
+        }
+        return MealItem(
+            id: id,
+            name: name,
+            amount: amount,
+            unit: unit,
+            nutrition: nutrition,
+            uncertaintyNote: uncertaintyNote
+        )
+    }
+}
+
+@Model
+final class StoredMeal {
+    @Attribute(.unique) var id: String
+    var capturedAt: Date
+    var mealDate: String
+    var name: String
+    var note: String?
+    var source: String
+    var status: String
+    var nutrition: NutritionValues
+    var confidence: String?
+    var assumptions: [String]
+    var clarificationAnswer: String?
+    @Relationship(deleteRule: .cascade, inverse: \StoredMealItem.meal)
+    var items: [StoredMealItem]
+    var revision: Int
+    var lastReconciledRevision: Int?
+    var healthKitSampleIDs: [String]
+    var lastHealthKitError: String?
+    var updatedAt: Date
+    var deletedAt: Date?
+
+    init(_ meal: Meal) {
+        id = meal.id.uuidString
+        capturedAt = meal.capturedAt
+        mealDate = meal.mealDate
+        name = meal.name
+        note = meal.note
+        source = meal.source.rawValue
+        status = meal.status.rawValue
+        nutrition = meal.nutrition
+        confidence = meal.confidence
+        assumptions = meal.assumptions
+        clarificationAnswer = meal.clarificationAnswer
+        items = meal.items.enumerated().map { StoredMealItem($0.element, position: $0.offset) }
+        revision = meal.revision
+        lastReconciledRevision = meal.lastReconciledRevision
+        healthKitSampleIDs = meal.healthKitSampleIDs.map(\.uuidString)
+        lastHealthKitError = meal.lastHealthKitError
+        updatedAt = meal.updatedAt
+        deletedAt = meal.deletedAt
+        for item in items {
+            item.meal = self
+        }
+    }
+
+    func update(with meal: Meal, revision: Int, context: ModelContext) {
+        capturedAt = meal.capturedAt
+        mealDate = meal.mealDate
+        name = meal.name
+        note = meal.note
+        source = meal.source.rawValue
+        status = meal.status.rawValue
+        nutrition = meal.nutrition
+        confidence = meal.confidence
+        assumptions = meal.assumptions
+        clarificationAnswer = meal.clarificationAnswer
+        self.revision = revision
+        lastReconciledRevision = meal.lastReconciledRevision
+        healthKitSampleIDs = meal.healthKitSampleIDs.map(\.uuidString)
+        lastHealthKitError = meal.lastHealthKitError
+        updatedAt = meal.updatedAt
+        deletedAt = meal.deletedAt
+
+        var availableItems = Dictionary(grouping: items, by: \.id)
+        let updatedItems = meal.items.enumerated().map { position, item in
+            let itemID = item.id.uuidString
+            let storedItem: StoredMealItem
+            if var matches = availableItems[itemID], let existing = matches.first {
+                matches.removeFirst()
+                availableItems[itemID] = matches
+                existing.update(with: item, position: position)
+                storedItem = existing
+            } else {
+                storedItem = StoredMealItem(item, position: position)
+            }
+            storedItem.meal = self
+            return storedItem
+        }
+        let removedItems = availableItems.values.flatMap { $0 }
+        items = updatedItems
+        for item in removedItems {
+            context.delete(item)
+        }
+    }
+
+    func domainMeal() throws -> Meal {
+        guard
+            let id = UUID(uuidString: id),
+            let source = MealSource(rawValue: source),
+            let status = MealStatus(rawValue: status)
+        else {
+            throw MealStoreError.invalidStoredMeal
+        }
+        let sampleIDs = try healthKitSampleIDs.map { value in
+            guard let id = UUID(uuidString: value) else {
+                throw MealStoreError.invalidStoredMeal
+            }
+            return id
+        }
+        let items = try items
+            .sorted {
+                if $0.position != $1.position { return $0.position < $1.position }
+                return $0.id < $1.id
+            }
+            .map { try $0.domainItem() }
+        return Meal(
+            id: id,
+            capturedAt: capturedAt,
+            mealDate: mealDate,
+            name: name,
+            note: note,
+            source: source,
+            status: status,
+            nutrition: nutrition,
+            confidence: confidence,
+            assumptions: assumptions,
+            clarificationAnswer: clarificationAnswer,
+            items: items,
+            revision: revision,
+            lastReconciledRevision: lastReconciledRevision,
+            healthKitSampleIDs: sampleIDs,
+            lastHealthKitError: lastHealthKitError,
+            updatedAt: updatedAt,
+            deletedAt: deletedAt
+        )
+    }
+}
+
+enum MealStoreError: Error, Equatable {
+    case mealNotFound
+    case invalidStoredMeal
+}
+
+@MainActor
+protocol MealStoring: AnyObject {
+    func meals(on date: String) throws -> [Meal]
+    func meal(id: UUID) throws -> Meal?
+    func save(_ meal: Meal) throws
+    func markDeleted(id: UUID, at date: Date) throws
+    func pendingHealthKitMeals() throws -> [Meal]
+}
+
+@MainActor
+final class SwiftDataMealStore: MealStoring {
+    private let container: ModelContainer
+    private let context: ModelContext
+
+    init(container: ModelContainer) {
+        self.container = container
+        context = container.mainContext
+    }
+
+    func meals(on date: String) throws -> [Meal] {
+        try context.fetch(FetchDescriptor<StoredMeal>())
+            .filter { $0.mealDate == date && $0.status != MealStatus.deleted.rawValue }
+            .map { try $0.domainMeal() }
+            .sorted {
+                if $0.capturedAt != $1.capturedAt { return $0.capturedAt < $1.capturedAt }
+                return $0.id.uuidString < $1.id.uuidString
+            }
+    }
+
+    func meal(id: UUID) throws -> Meal? {
+        try storedMeal(id: id)?.domainMeal()
+    }
+
+    func save(_ meal: Meal) throws {
+        try meal.validate()
+        if let stored = try storedMeal(id: meal.id) {
+            let nextRevision = max(meal.revision, stored.revision + 1)
+            stored.update(with: meal, revision: nextRevision, context: context)
+        } else {
+            context.insert(StoredMeal(meal))
+        }
+        try saveContext()
+    }
+
+    func markDeleted(id: UUID, at date: Date) throws {
+        guard let stored = try storedMeal(id: id) else {
+            throw MealStoreError.mealNotFound
+        }
+        stored.status = MealStatus.deleted.rawValue
+        stored.deletedAt = date
+        stored.updatedAt = date
+        stored.revision += 1
+        try saveContext()
+    }
+
+    func pendingHealthKitMeals() throws -> [Meal] {
+        try context.fetch(FetchDescriptor<StoredMeal>())
+            .map { try $0.domainMeal() }
+            .filter {
+                ($0.status == .confirmed || $0.status == .healthKitFailed || $0.status == .deleted)
+                    && $0.lastReconciledRevision != $0.revision
+            }
+            .sorted {
+                if $0.capturedAt != $1.capturedAt { return $0.capturedAt < $1.capturedAt }
+                return $0.id.uuidString < $1.id.uuidString
+            }
+    }
+
+    private func storedMeal(id: UUID) throws -> StoredMeal? {
+        let mealID = id.uuidString
+        return try context.fetch(FetchDescriptor<StoredMeal>()).first { $0.id == mealID }
+    }
+
+    private func saveContext() throws {
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
+        }
+    }
+}

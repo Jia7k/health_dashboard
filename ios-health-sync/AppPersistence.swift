@@ -119,9 +119,18 @@ enum AppSchemaV1: VersionedSchema {
     }
 }
 
+enum AppSchemaV2: VersionedSchema {
+    static let versionIdentifier = Schema.Version(2, 0, 0)
+    static var models: [any PersistentModel.Type] {
+        [StoredProfile.self, StoredHabit.self, StoredHabitEntry.self, StoredMeal.self, StoredMealItem.self]
+    }
+}
+
 enum AppMigrationPlan: SchemaMigrationPlan {
-    static var schemas: [any VersionedSchema.Type] { [AppSchemaV1.self] }
-    static var stages: [MigrationStage] { [] }
+    static var schemas: [any VersionedSchema.Type] { [AppSchemaV1.self, AppSchemaV2.self] }
+    static var stages: [MigrationStage] {
+        [.lightweight(fromVersion: AppSchemaV1.self, toVersion: AppSchemaV2.self)]
+    }
 }
 
 enum AppStoreError: Error, Equatable {
@@ -168,7 +177,7 @@ enum AppModelContainer {
 
     @MainActor
     private static func make(inMemory: Bool) throws -> ModelContainer {
-        let schema = Schema(versionedSchema: AppSchemaV1.self)
+        let schema = Schema(versionedSchema: AppSchemaV2.self)
         let cloudKitDatabase: ModelConfiguration.CloudKitDatabase
         switch storageMode {
         case .localOnly:

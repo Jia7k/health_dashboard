@@ -34,6 +34,7 @@
 		3C8000032C48000800000001 /* MoreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C8000062C48000800000001 /* MoreView.swift */; };
 		3C9000012C49000900000001 /* NutritionDomain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C9000032C49000900000001 /* NutritionDomain.swift */; };
 		3C9000022C49000900000001 /* NutritionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C9000042C49000900000001 /* NutritionTests.swift */; };
+		3CA000012C4A000A00000001 /* MealPersistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CA000022C4A000A00000001 /* MealPersistence.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -68,6 +69,7 @@
 		3C8000062C48000800000001 /* MoreView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoreView.swift; sourceTree = "<group>"; };
 		3C9000032C49000900000001 /* NutritionDomain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NutritionDomain.swift; sourceTree = "<group>"; };
 		3C9000042C49000900000001 /* NutritionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NutritionTests.swift; sourceTree = "<group>"; };
+		3CA000022C4A000A00000001 /* MealPersistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealPersistence.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -129,6 +131,7 @@
 				3C8000052C48000800000001 /* SleepView.swift */,
 				3C8000062C48000800000001 /* MoreView.swift */,
 				3C9000032C49000900000001 /* NutritionDomain.swift */,
+				3CA000022C4A000A00000001 /* MealPersistence.swift */,
 				3C3000062C43000300000001 /* dashboard-parity.json */,
 				2B1010152C41000100000001 /* LocalWebAppClient.swift */,
 				2B1010172C41000100000001 /* Info.plist */,
@@ -323,6 +326,7 @@
 				3C8000022C48000800000001 /* SleepView.swift in Sources */,
 				3C8000032C48000800000001 /* MoreView.swift in Sources */,
 				3C9000012C49000900000001 /* NutritionDomain.swift in Sources */,
+				3CA000012C4A000A00000001 /* MealPersistence.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
