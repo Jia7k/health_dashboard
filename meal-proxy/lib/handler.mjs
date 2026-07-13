@@ -22,13 +22,11 @@ export function createMealEstimateHandler({
   env = {},
   analyze,
   logger,
-  now = Date.now
+  now = Date.now,
+  modelIdentifier = configuredModelIdentifier(env)
 }) {
   return async function mealEstimateHandler(req, res) {
     const startedAt = Number(now());
-    const modelIdentifier = typeof env.OPENAI_MODEL === "string" && env.OPENAI_MODEL.length > 0
-      ? env.OPENAI_MODEL
-      : "unavailable";
     let requestId = randomUUID();
     let image = null;
     let status = 500;
@@ -80,6 +78,12 @@ export function createMealEstimateHandler({
       });
     }
   };
+}
+
+function configuredModelIdentifier(env) {
+  return typeof env.OPENAI_MODEL === "string" && env.OPENAI_MODEL.length > 0
+    ? env.OPENAI_MODEL
+    : "unavailable";
 }
 
 function isMultipartContentType(contentType) {

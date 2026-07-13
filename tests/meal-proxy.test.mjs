@@ -7,8 +7,12 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { tokenDigest } from "../meal-proxy/lib/auth.mjs";
 import { createMealEstimateHandler } from "../meal-proxy/lib/handler.mjs";
+import { createOpenAIMealAnalyzer } from "../meal-proxy/lib/openai-client.mjs";
+import { mealEstimateJsonSchema } from "../meal-proxy/lib/meal-schema.mjs";
 import { MAX_IMAGE_BYTES } from "../meal-proxy/lib/multipart.mjs";
-import vercelMealEstimateHandler from "../meal-proxy/api/meal-estimate.mjs";
+import vercelMealEstimateHandler, {
+  createMealEstimateApiHandler
+} from "../meal-proxy/api/meal-estimate.mjs";
 
 const ACCESS_TOKEN = "test-access-token-with-enough-entropy";
 const REQUEST_ID = "6f14d0fe-3c0e-4a22-bac2-a79ce17d4311";
@@ -194,6 +198,61 @@ function assertError(result, status, code) {
   assert.equal(result.json.error.code, code);
   assert.deepEqual(Object.keys(result.json).sort(), ["error", "schemaVersion"]);
   assert.deepEqual(Object.keys(result.json.error).sort(), ["code", "message"]);
+}
+
+function analyzerInput(overrides = {}) {
+  return {
+    image: Buffer.from(JPEG),
+    ...DEFAULT_FIELDS,
+    ...overrides
+  };
+}
+
+function modelResponse(overrides = {}) {
+  const estimate = validEstimate();
+  Object.assign(estimate, overrides);
+  return { output: [], output_text: JSON.stringify(estimate) };
+}
+
+function fakeOpenAIClient(...steps) {
+  const calls = [];
+  return {
+    calls,
+    client: {
+      responses: {
+        async create(requestBody, requestOptions) {
+          calls.push({ requestBody, requestOptions });
+          const step = steps.shift();
+          if (typeof step === "function") {
+            return step(requestBody, requestOptions, calls.length);
+          }
+          if (step instanceof Error) throw step;
+          return step;
+        }
+      }
+    }
+  };
+}
+
+function upstreamError({ status, retryAfter } = {}) {
+  const error = new Error("private upstream exception detail");
+  error.body = "private upstream response body";
+  if (status !== undefined) error.status = status;
+  if (retryAfter !== undefined) {
+    error.headers = new Headers({ "retry-after": String(retryAfter) });
+  }
+  return error;
+}
+
+async function captureError(operation) {
+  let caught;
+  try {
+    await operation();
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(caught, "expected operation to reject");
+  return caught;
 }
 
 test("only POST is allowed and every response disables caching", async () => {
@@ -444,26 +503,379 @@ test("logs contain exactly the operational allow-list and no request content", a
   assert.doesNotMatch(serialized, /Chicken rice with cucumber|private-meal-name|test-access-token|JFIF/);
 });
 
-test("the Vercel adapter is importable and safely unavailable before the production analyzer exists", async () => {
+test("the Vercel adapter is importable", () => {
   assert.equal(typeof vercelMealEstimateHandler, "function");
-  const previousToken = process.env.APP_ACCESS_TOKEN;
-  const previousModel = process.env.OPENAI_MODEL;
-  const previousInfo = console.info;
-  process.env.APP_ACCESS_TOKEN = ACCESS_TOKEN;
-  process.env.OPENAI_MODEL = "test-meal-model";
-  console.info = () => {};
-  try {
-    const res = response();
-    await vercelMealEstimateHandler(request(), res);
-    const body = JSON.parse(res.body);
-    assert.equal(res.statusCode, 503);
-    assert.equal(res.getHeader("cache-control"), "no-store");
-    assert.equal(body.error.code, "UPSTREAM_UNAVAILABLE");
-  } finally {
-    console.info = previousInfo;
-    if (previousToken === undefined) delete process.env.APP_ACCESS_TOKEN;
-    else process.env.APP_ACCESS_TOKEN = previousToken;
-    if (previousModel === undefined) delete process.env.OPENAI_MODEL;
-    else process.env.OPENAI_MODEL = previousModel;
+});
+
+test("OpenAI sends the exact stateless structured vision request", async () => {
+  const fake = fakeOpenAIClient(modelResponse());
+  const analyze = createOpenAIMealAnalyzer({
+    client: fake.client,
+    model: "configured-meal-model",
+    timeoutMs: 1_000,
+    sleep: async () => assert.fail("success must not sleep")
+  });
+
+  await analyze(analyzerInput());
+
+  assert.equal(fake.calls.length, 1);
+  const { requestBody, requestOptions } = fake.calls[0];
+  assert.deepEqual(Object.keys(requestBody).sort(), [
+    "input",
+    "instructions",
+    "model",
+    "store",
+    "text"
+  ]);
+  assert.equal(requestBody.model, "configured-meal-model");
+  assert.equal(requestBody.store, false);
+  assert.match(requestBody.instructions, /hidden ingredients/i);
+  assert.match(requestBody.instructions, /measurement claims/i);
+  assert.match(requestBody.instructions, /medical advice/i);
+  assert.match(requestBody.instructions, /auto-confirm/i);
+  assert.deepEqual(requestBody.text, {
+    format: {
+      type: "json_schema",
+      name: "meal_estimate",
+      strict: true,
+      schema: mealEstimateJsonSchema
+    }
+  });
+  assert.deepEqual(requestBody.input, [{
+    role: "user",
+    content: [{
+      type: "input_text",
+      text: JSON.stringify({
+        note: DEFAULT_FIELDS.note,
+        locale: DEFAULT_FIELDS.locale,
+        timeZone: DEFAULT_FIELDS.timeZone,
+        mealTimestamp: DEFAULT_FIELDS.mealTimestamp
+      })
+    }, {
+      type: "input_image",
+      image_url: `data:image/jpeg;base64,${JPEG.toString("base64")}`,
+      detail: "high"
+    }]
+  }]);
+  assert.ok(requestOptions.signal instanceof AbortSignal);
+  assert.equal(requestOptions.maxRetries, 0);
+  assert.deepEqual(Object.keys(requestOptions).sort(), ["maxRetries", "signal"]);
+  for (const forbidden of [
+    "tools",
+    "web_search",
+    "files",
+    "conversation",
+    "previous_response_id",
+    "background"
+  ]) {
+    assert.equal(Object.hasOwn(requestBody, forbidden), false);
   }
+});
+
+test("OpenAI success overwrites request ID and recomputes totals", async () => {
+  const fake = fakeOpenAIClient(modelResponse({
+    requestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    totals: {
+      calories: { lower: 1, best: 1, upper: 1 },
+      proteinGrams: 0,
+      carbohydrateGrams: 0,
+      fatGrams: 0,
+      fibreGrams: 0
+    }
+  }));
+  const analyze = createOpenAIMealAnalyzer({
+    client: fake.client,
+    model: "test-model",
+    timeoutMs: 1_000
+  });
+
+  const result = await analyze(analyzerInput());
+
+  assert.equal(result.requestId, REQUEST_ID);
+  assert.deepEqual(result.totals, validEstimate().totals);
+  assert.equal(fake.calls.length, 1);
+});
+
+test("OpenAI refusal is rejected before parsing and is never serialized", async () => {
+  const fake = fakeOpenAIClient({
+    output: [{
+      type: "message",
+      content: [{ type: "refusal", refusal: "private refusal text" }]
+    }],
+    output_text: JSON.stringify(validEstimate())
+  });
+  const analyze = createOpenAIMealAnalyzer({
+    client: fake.client,
+    model: "test-model",
+    timeoutMs: 1_000
+  });
+
+  const error = await captureError(() => analyze(analyzerInput()));
+
+  assert.equal(error.code, "ANALYSIS_REFUSED");
+  assert.equal(fake.calls.length, 1);
+  assert.doesNotMatch(JSON.stringify(error), /private refusal text/);
+});
+
+test("OpenAI empty output is invalid even when nested output text exists", async () => {
+  const fake = fakeOpenAIClient({
+    output: [{
+      type: "message",
+      content: [{ type: "output_text", text: JSON.stringify(validEstimate()) }]
+    }],
+    output_text: ""
+  });
+  const analyze = createOpenAIMealAnalyzer({
+    client: fake.client,
+    model: "test-model",
+    timeoutMs: 1_000
+  });
+
+  const error = await captureError(() => analyze(analyzerInput()));
+
+  assert.equal(error.code, "INVALID_MODEL_OUTPUT");
+  assert.equal(fake.calls.length, 1);
+});
+
+test("OpenAI invalid JSON is rejected without retry", async () => {
+  const fake = fakeOpenAIClient({ output: [], output_text: "{not-json" });
+  const analyze = createOpenAIMealAnalyzer({
+    client: fake.client,
+    model: "test-model",
+    timeoutMs: 1_000
+  });
+
+  const error = await captureError(() => analyze(analyzerInput()));
+
+  assert.equal(error.code, "INVALID_MODEL_OUTPUT");
+  assert.equal(fake.calls.length, 1);
+});
+
+test("OpenAI schema-invalid output is rejected without retry", async () => {
+  const fake = fakeOpenAIClient({
+    output: [],
+    output_text: JSON.stringify({ schemaVersion: 1 })
+  });
+  const analyze = createOpenAIMealAnalyzer({
+    client: fake.client,
+    model: "test-model",
+    timeoutMs: 1_000
+  });
+
+  const error = await captureError(() => analyze(analyzerInput()));
+
+  assert.equal(error.code, "INVALID_MODEL_OUTPUT");
+  assert.equal(fake.calls.length, 1);
+});
+
+test("OpenAI retries a transport failure exactly once with the same deadline", async () => {
+  const delays = [];
+  const fake = fakeOpenAIClient(
+    upstreamError(),
+    modelResponse()
+  );
+  const analyze = createOpenAIMealAnalyzer({
+    client: fake.client,
+    model: "test-model",
+    timeoutMs: 1_000,
+    sleep: async (milliseconds) => delays.push(milliseconds)
+  });
+
+  const result = await analyze(analyzerInput());
+
+  assert.equal(result.requestId, REQUEST_ID);
+  assert.equal(fake.calls.length, 2);
+  assert.deepEqual(delays, [250]);
+  assert.equal(fake.calls[0].requestOptions.signal, fake.calls[1].requestOptions.signal);
+});
+
+test("OpenAI maps retry-exhausted transport failures to unavailable", async () => {
+  const fake = fakeOpenAIClient(upstreamError(), upstreamError());
+  const analyze = createOpenAIMealAnalyzer({
+    client: fake.client,
+    model: "test-model",
+    timeoutMs: 1_000,
+    sleep: async () => {}
+  });
+
+  const error = await captureError(() => analyze(analyzerInput()));
+
+  assert.equal(error.code, "UPSTREAM_UNAVAILABLE");
+  assert.equal(fake.calls.length, 2);
+  assert.doesNotMatch(JSON.stringify(error), /private upstream/i);
+});
+
+test("OpenAI retries 500 once and never makes a third call", async () => {
+  const delays = [];
+  const fake = fakeOpenAIClient(
+    upstreamError({ status: 500 }),
+    upstreamError({ status: 500 })
+  );
+  const analyze = createOpenAIMealAnalyzer({
+    client: fake.client,
+    model: "test-model",
+    timeoutMs: 1_000,
+    sleep: async (milliseconds) => delays.push(milliseconds)
+  });
+
+  const error = await captureError(() => analyze(analyzerInput()));
+
+  assert.equal(error.code, "UPSTREAM_UNAVAILABLE");
+  assert.equal(fake.calls.length, 2);
+  assert.deepEqual(delays, [250]);
+});
+
+test("OpenAI does not retry 400, 401, or 403", async () => {
+  for (const status of [400, 401, 403]) {
+    const fake = fakeOpenAIClient(upstreamError({ status }));
+    const analyze = createOpenAIMealAnalyzer({
+      client: fake.client,
+      model: "test-model",
+      timeoutMs: 1_000,
+      sleep: async () => assert.fail(`${status} must not retry`)
+    });
+
+    const error = await captureError(() => analyze(analyzerInput()));
+
+    assert.equal(error.code, "UPSTREAM_UNAVAILABLE");
+    assert.equal(fake.calls.length, 1);
+  }
+});
+
+test("OpenAI maps 429 without retry and bounds Retry-After", async () => {
+  const fake = fakeOpenAIClient(upstreamError({ status: 429, retryAfter: 7_200 }));
+  const analyze = createOpenAIMealAnalyzer({
+    client: fake.client,
+    model: "test-model",
+    timeoutMs: 1_000,
+    sleep: async () => assert.fail("429 must not retry")
+  });
+
+  const error = await captureError(() => analyze(analyzerInput()));
+
+  assert.equal(error.code, "RATE_LIMITED");
+  assert.equal(error.retryAfterSeconds, 3_600);
+  assert.equal(fake.calls.length, 1);
+  assert.doesNotMatch(JSON.stringify(error), /private upstream/i);
+});
+
+test("OpenAI timeout aborts the active request without retry", async () => {
+  const fake = fakeOpenAIClient((requestBody, requestOptions) => new Promise((resolve, reject) => {
+    requestOptions.signal.addEventListener("abort", () => {
+      const error = new Error("private timeout detail");
+      error.name = "AbortError";
+      reject(error);
+    }, { once: true });
+  }));
+  const analyze = createOpenAIMealAnalyzer({
+    client: fake.client,
+    model: "test-model",
+    timeoutMs: 10,
+    sleep: async () => assert.fail("timeout must not retry")
+  });
+
+  const error = await captureError(() => analyze(analyzerInput()));
+
+  assert.equal(error.code, "UPSTREAM_TIMEOUT");
+  assert.equal(fake.calls.length, 1);
+});
+
+test("OpenAI abort errors map to timeout without retry", async () => {
+  const abortError = new Error("private abort detail");
+  abortError.name = "AbortError";
+  const fake = fakeOpenAIClient(abortError);
+  const analyze = createOpenAIMealAnalyzer({
+    client: fake.client,
+    model: "test-model",
+    timeoutMs: 1_000,
+    sleep: async () => assert.fail("abort must not retry")
+  });
+
+  const error = await captureError(() => analyze(analyzerInput()));
+
+  assert.equal(error.code, "UPSTREAM_TIMEOUT");
+  assert.equal(fake.calls.length, 1);
+});
+
+test("OpenAI retry delay shares the overall timeout", async () => {
+  const fake = fakeOpenAIClient(upstreamError());
+  const analyze = createOpenAIMealAnalyzer({
+    client: fake.client,
+    model: "test-model",
+    timeoutMs: 10,
+    sleep: (milliseconds, signal) => new Promise((resolve, reject) => {
+      signal.addEventListener("abort", () => {
+        const error = new Error("private sleep abort detail");
+        error.name = "AbortError";
+        reject(error);
+      }, { once: true });
+    })
+  });
+
+  const error = await captureError(() => analyze(analyzerInput()));
+
+  assert.equal(error.code, "UPSTREAM_TIMEOUT");
+  assert.equal(fake.calls.length, 1);
+});
+
+test("OpenAI production analyzer is available only with environment configuration", async () => {
+  let unavailableClientConstructions = 0;
+  const unavailableHandler = createMealEstimateApiHandler({
+    env: { APP_ACCESS_TOKEN: ACCESS_TOKEN },
+    createClient: () => {
+      unavailableClientConstructions += 1;
+      throw new Error("unconfigured API must not construct OpenAI");
+    },
+    logger: { info() {} },
+    now: () => 1_000
+  });
+  const unavailableResponse = response();
+  await unavailableHandler(request(), unavailableResponse);
+  assert.equal(unavailableResponse.statusCode, 503);
+  assert.equal(JSON.parse(unavailableResponse.body).error.code, "UPSTREAM_UNAVAILABLE");
+  assert.equal(unavailableClientConstructions, 0);
+
+  const configuredFake = fakeOpenAIClient(modelResponse());
+  const clientOptions = [];
+  const configuredHandler = createMealEstimateApiHandler({
+    env: {
+      APP_ACCESS_TOKEN: ACCESS_TOKEN,
+      OPENAI_API_KEY: "unit-test-configuration"
+    },
+    createClient: (options) => {
+      clientOptions.push(options);
+      return configuredFake.client;
+    },
+    logger: { info() {} },
+    now: () => 1_000
+  });
+  const configuredResponse = response();
+  await configuredHandler(request(), configuredResponse);
+
+  assert.equal(configuredResponse.statusCode, 200);
+  assert.equal(configuredFake.calls.length, 1);
+  assert.equal(configuredFake.calls[0].requestBody.model, "gpt-5.6-terra");
+  assert.deepEqual(clientOptions, [{
+    apiKey: "unit-test-configuration",
+    maxRetries: 0,
+    logLevel: "off"
+  }]);
+
+  const customModelFake = fakeOpenAIClient(modelResponse());
+  const customModelHandler = createMealEstimateApiHandler({
+    env: {
+      APP_ACCESS_TOKEN: ACCESS_TOKEN,
+      OPENAI_API_KEY: "unit-test-configuration",
+      OPENAI_MODEL: "environment-meal-model"
+    },
+    client: customModelFake.client,
+    logger: { info() {} },
+    now: () => 1_000
+  });
+  const customModelResponse = response();
+  await customModelHandler(request(), customModelResponse);
+
+  assert.equal(customModelResponse.statusCode, 200);
+  assert.equal(customModelFake.calls.length, 1);
+  assert.equal(customModelFake.calls[0].requestBody.model, "environment-meal-model");
 });
