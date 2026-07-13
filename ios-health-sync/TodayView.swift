@@ -3,6 +3,7 @@ import SwiftUI
 struct TodayView: View {
     @ObservedObject var coordinator: AppCoordinator
     let onLogMeal: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         NavigationStack {
@@ -39,30 +40,11 @@ struct TodayView: View {
     }
 
     private var freshnessBand: some View {
-        HStack(alignment: .center, spacing: 12) {
-            freshnessIcon
-                .frame(width: 20)
-                .foregroundStyle(freshnessColor)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(freshnessTitle)
-                    .font(.subheadline.weight(.semibold))
-                Text(freshnessDetail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 8)
-
-            if case .failed = coordinator.freshness {
-                Button("Retry") {
-                    refresh()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-                .frame(minHeight: 44)
-                .accessibilityHint("Attempts to load the dashboard again")
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                accessibilityFreshnessContent
+            } else {
+                standardFreshnessContent
             }
         }
         .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
@@ -70,6 +52,65 @@ struct TodayView: View {
         .padding(.vertical, 8)
         .background(Color(uiColor: .secondarySystemBackground))
         .accessibilityElement(children: .contain)
+    }
+
+    private var standardFreshnessContent: some View {
+        HStack(alignment: .center, spacing: 12) {
+            freshnessIcon
+                .frame(width: 20)
+                .foregroundStyle(freshnessColor)
+                .accessibilityIdentifier("today.freshness.icon")
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(freshnessTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityIdentifier("today.freshness.title")
+                Text(freshnessDetail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("today.freshness.detail")
+            }
+
+            Spacer(minLength: 8)
+
+            retryButton
+        }
+    }
+
+    private var accessibilityFreshnessContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 12) {
+                freshnessIcon
+                    .frame(width: 44)
+                    .frame(minHeight: 44)
+                    .foregroundStyle(freshnessColor)
+                    .accessibilityIdentifier("today.freshness.icon")
+                Text(freshnessTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("today.freshness.title")
+            }
+            Text(freshnessDetail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("today.freshness.detail")
+            retryButton
+        }
+    }
+
+    @ViewBuilder
+    private var retryButton: some View {
+        if case .failed = coordinator.freshness {
+            Button("Retry") {
+                refresh()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .frame(minHeight: 44)
+            .accessibilityHint("Attempts to load the dashboard again")
+        }
     }
 
     private var readinessBand: some View {
@@ -114,7 +155,8 @@ struct TodayView: View {
                 title: "Sleep",
                 value: sleepScore,
                 detail: "score / 100",
-                color: .cyan
+                color: .cyan,
+                valueIdentifier: "today.metric.sleep.value"
             )
 
             Divider()
@@ -124,7 +166,8 @@ struct TodayView: View {
                 title: "Steps",
                 value: steps,
                 detail: "today",
-                color: .mint
+                color: .mint,
+                valueIdentifier: "today.metric.steps.value"
             )
 
             Divider()
@@ -134,7 +177,8 @@ struct TodayView: View {
                 title: "Move",
                 value: exercise,
                 detail: "minutes",
-                color: DashboardPalette.coral
+                color: DashboardPalette.coral,
+                valueIdentifier: "today.metric.move.value"
             )
         }
         .frame(maxWidth: .infinity, minHeight: 108, alignment: .top)
@@ -163,21 +207,24 @@ struct TodayView: View {
                     title: "Move with purpose",
                     status: stepsMissionStatus,
                     systemImage: "figure.walk",
-                    isComplete: (coordinator.snapshot?.health?.steps ?? -1) >= 8_000
+                    state: missionState(value: stepsCount, target: 8_000),
+                    identifier: "today.mission.steps"
                 )
                 Divider()
                 MissionRow(
                     title: "Train your rhythm",
                     status: exerciseMissionStatus,
                     systemImage: "figure.strengthtraining.traditional",
-                    isComplete: exerciseMinutes.map { $0 >= 30 } ?? false
+                    state: missionState(value: exerciseMinutes, target: 30),
+                    identifier: "today.mission.exercise"
                 )
                 Divider()
                 MissionRow(
                     title: "Restore overnight",
                     status: sleepMissionStatus,
                     systemImage: "bed.double.fill",
-                    isComplete: sleepMinutes.map { $0 >= 480 } ?? false
+                    state: missionState(value: sleepMinutes, target: 480),
+                    identifier: "today.mission.sleep"
                 )
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -305,7 +352,14 @@ struct TodayView: View {
     }
 
     private var steps: String {
-        coordinator.snapshot?.health?.steps.formatted() ?? "No data"
+        stepsCount?.formatted() ?? "No data"
+    }
+
+    private var stepsCount: Int? {
+        guard let health = coordinator.snapshot?.health, health.stepsObserved else {
+            return nil
+        }
+        return health.steps
     }
 
     private var exerciseMinutes: Int? {
@@ -325,7 +379,7 @@ struct TodayView: View {
     }
 
     private var stepsMissionStatus: String {
-        guard let steps = coordinator.snapshot?.health?.steps else { return "No data" }
+        guard let steps = stepsCount else { return "No data" }
         return "\(steps.formatted()) of 8,000 steps"
     }
 
@@ -336,6 +390,11 @@ struct TodayView: View {
     private var sleepMissionStatus: String {
         guard let minutes = sleepMinutes else { return "No data" }
         return "\(minutes / 60)h \(minutes % 60)m of 8h"
+    }
+
+    private func missionState(value: Int?, target: Int) -> MissionState {
+        guard let value else { return .unavailable }
+        return value >= target ? .complete : .inProgress
     }
 
     private func refresh() {
@@ -350,6 +409,7 @@ private struct MetricColumn: View {
     let value: String
     let detail: String
     let color: Color
+    let valueIdentifier: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -366,13 +426,33 @@ private struct MetricColumn: View {
                 .minimumScaleFactor(0.45)
             Text(detail)
                 .font(.caption2)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .lineLimit(2)
                 .minimumScaleFactor(0.55)
         }
         .frame(maxWidth: .infinity, minHeight: 80, alignment: .topLeading)
         .padding(.horizontal, 12)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
+        .accessibilityIdentifier(valueIdentifier)
+    }
+}
+
+enum MissionState: Equatable {
+    case complete
+    case inProgress
+    case unavailable
+
+    var accessibilityValue: String {
+        switch self {
+        case .complete:
+            return "Complete"
+        case .inProgress:
+            return "In progress"
+        case .unavailable:
+            return "No data"
+        }
     }
 }
 
@@ -380,12 +460,13 @@ private struct MissionRow: View {
     let title: String
     let status: String
     let systemImage: String
-    let isComplete: Bool
+    let state: MissionState
+    let identifier: String
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: isComplete ? "checkmark.square.fill" : systemImage)
-                .foregroundStyle(isComplete ? .mint : .secondary)
+            Image(systemName: state == .complete ? "checkmark.square.fill" : systemImage)
+                .foregroundStyle(state == .complete ? .mint : .secondary)
                 .frame(width: 24)
                 .accessibilityHidden(true)
 
@@ -401,8 +482,10 @@ private struct MissionRow: View {
         }
         .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
         .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(isComplete ? "Complete" : "In progress")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title), \(status)")
+        .accessibilityValue(state.accessibilityValue)
+        .accessibilityIdentifier(identifier)
     }
 }
 

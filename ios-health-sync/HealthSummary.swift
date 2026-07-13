@@ -27,6 +27,7 @@ struct HealthSummary: Codable, Identifiable, Equatable, Sendable {
     let longAwakenings: Int?
     let sleepSegments: [SleepSegment]?
     let steps: Int
+    var stepsObserved: Bool = true
     let exerciseMinutes: Int
     var exerciseMinutesObserved: Bool = true
     let activeEnergy: Int
@@ -83,6 +84,7 @@ extension HealthSummary {
         longAwakenings = try container.decodeIfPresent(Int.self, forKey: .longAwakenings)
         sleepSegments = try container.decodeIfPresent([SleepSegment].self, forKey: .sleepSegments)
         steps = try container.decode(Int.self, forKey: .steps)
+        stepsObserved = true
         exerciseMinutes = try container.decode(Int.self, forKey: .exerciseMinutes)
         exerciseMinutesObserved = true
         activeEnergy = try container.decode(Int.self, forKey: .activeEnergy)

@@ -6,6 +6,18 @@ private struct IndexedTaskOutput<Value: Sendable>: Sendable {
     let value: Value
 }
 
+struct CumulativeQuantityObservation: Equatable, Sendable {
+    let value: Double
+    let observed: Bool
+
+    static let unobserved = CumulativeQuantityObservation(value: 0, observed: false)
+
+    static func from(sum: Double?) -> CumulativeQuantityObservation {
+        guard let sum, sum.isFinite else { return .unobserved }
+        return CumulativeQuantityObservation(value: max(0, sum), observed: true)
+    }
+}
+
 enum BoundedTaskGroup {
     static func map<Inputs: Collection, Output: Sendable>(
         _ inputs: Inputs,
@@ -126,6 +138,9 @@ final class HealthKitClient: @unchecked Sendable {
             segments: sleep.segments
         )
         let transportSleep = SleepTransportAllocation.capped(sleep)
+        let steps = try await stepsResult
+        let exercise = try await exerciseResult
+        let energy = try await energyResult
 
         return HealthSummary(
             date: isoDate(date),
@@ -144,11 +159,12 @@ final class HealthKitClient: @unchecked Sendable {
             sleepSegments: sleep.selectedSourceIdentifier == nil ? nil : sleep.segments.map { segment in
                 SleepSegment(start: isoTimestamp(segment.start), end: isoTimestamp(segment.end), stage: segment.stage)
             },
-            steps: clamp(Int((try await stepsResult).rounded()), to: 0...100_000),
-            exerciseMinutes: clamp(Int((try await exerciseResult).rounded()), to: 0...1_440),
-            exerciseMinutesObserved: true,
-            activeEnergy: clamp(Int((try await energyResult).rounded()), to: 0...10_000),
-            activeEnergyObserved: true,
+            steps: clamp(Int(steps.value.rounded()), to: 0...100_000),
+            stepsObserved: steps.observed,
+            exerciseMinutes: clamp(Int(exercise.value.rounded()), to: 0...1_440),
+            exerciseMinutesObserved: exercise.observed,
+            activeEnergy: clamp(Int(energy.value.rounded()), to: 0...10_000),
+            activeEnergyObserved: energy.observed,
             restingHeartRate: roundedHeartRate(try await restingHeartRateResult, range: 20...220),
             averageHeartRate: roundedHeartRate(try await averageHeartRateResult, range: 20...240),
             sleepingHeartRate: roundedHeartRate(try await sleepingHeartRateResult, range: 20...220),
@@ -161,8 +177,8 @@ final class HealthKitClient: @unchecked Sendable {
         _ identifier: HKQuantityTypeIdentifier,
         unit: HKUnit,
         for date: Date
-    ) async throws -> Double {
-        guard let type = HKObjectType.quantityType(forIdentifier: identifier) else { return 0 }
+    ) async throws -> CumulativeQuantityObservation {
+        guard let type = HKObjectType.quantityType(forIdentifier: identifier) else { return .unobserved }
         let predicate = dayPredicate(for: date)
 
         return try await executeQuery { state in
@@ -173,15 +189,15 @@ final class HealthKitClient: @unchecked Sendable {
             ) { _, statistics, error in
                 if let error {
                     if self.isNoDataError(error) {
-                        state.resume(returning: 0)
+                        state.resume(returning: .unobserved)
                         return
                     }
                     state.resume(throwing: error)
                     return
                 }
 
-                let value = statistics?.sumQuantity()?.doubleValue(for: unit) ?? 0
-                state.resume(returning: value.isFinite ? max(0, value) : 0)
+                let sum = statistics?.sumQuantity()?.doubleValue(for: unit)
+                state.resume(returning: .from(sum: sum))
             }
             return query
         }

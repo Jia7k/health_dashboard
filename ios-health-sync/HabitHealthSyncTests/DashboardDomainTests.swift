@@ -390,13 +390,15 @@ final class DashboardDomainTests: XCTestCase {
 
     func testHealthSummaryActivityProvenancePreservesTransportSchemaAndFixturePresence() throws {
         let sparseHelper = health(date: "2026-07-10")
+        XCTAssertFalse(sparseHelper.stepsObserved)
         XCTAssertFalse(sparseHelper.exerciseMinutesObserved)
         XCTAssertFalse(sparseHelper.activeEnergyObserved)
 
         let explicitFixture = try JSONDecoder().decode(
             FixtureHealthSummary.self,
-            from: Data(#"{"date":"2026-07-10","exerciseMinutes":0,"activeEnergy":0}"#.utf8)
+            from: Data(#"{"date":"2026-07-10","steps":0,"exerciseMinutes":0,"activeEnergy":0}"#.utf8)
         ).healthSummary
+        XCTAssertTrue(explicitFixture.stepsObserved)
         XCTAssertTrue(explicitFixture.exerciseMinutesObserved)
         XCTAssertTrue(explicitFixture.activeEnergyObserved)
 
@@ -404,6 +406,7 @@ final class DashboardDomainTests: XCTestCase {
             FixtureHealthSummary.self,
             from: Data(#"{"date":"2026-07-10"}"#.utf8)
         ).healthSummary
+        XCTAssertFalse(omittedFixture.stepsObserved)
         XCTAssertFalse(omittedFixture.exerciseMinutesObserved)
         XCTAssertFalse(omittedFixture.activeEnergyObserved)
 
@@ -412,11 +415,13 @@ final class DashboardDomainTests: XCTestCase {
         XCTAssertEqual(Set(object.keys), [
             "date", "sleepMinutes", "steps", "exerciseMinutes", "activeEnergy", "source"
         ])
+        XCTAssertNil(object["stepsObserved"])
         XCTAssertNil(object["exerciseMinutesObserved"])
         XCTAssertNil(object["activeEnergyObserved"])
 
         let decoded = try JSONDecoder().decode(HealthSummary.self, from: encoded)
         XCTAssertEqual(decoded, explicitFixture)
+        XCTAssertTrue(decoded.stepsObserved)
         XCTAssertTrue(decoded.exerciseMinutesObserved)
         XCTAssertTrue(decoded.activeEnergyObserved)
 
@@ -427,9 +432,25 @@ final class DashboardDomainTests: XCTestCase {
         )
         let directData = try JSONEncoder().encode(direct)
         let directObject = try XCTUnwrap(JSONSerialization.jsonObject(with: directData) as? [String: Any])
+        XCTAssertTrue(direct.stepsObserved)
+        XCTAssertNil(directObject["stepsObserved"])
         XCTAssertNil(directObject["exerciseMinutesObserved"])
         XCTAssertNil(directObject["activeEnergyObserved"])
         XCTAssertEqual(try JSONDecoder().decode(HealthSummary.self, from: directData), direct)
+    }
+
+    func testCumulativeQuantityObservationRequiresAnActualFiniteSum() {
+        XCTAssertEqual(CumulativeQuantityObservation.from(sum: nil), .unobserved)
+        XCTAssertEqual(CumulativeQuantityObservation.from(sum: .nan), .unobserved)
+        XCTAssertEqual(CumulativeQuantityObservation.from(sum: .infinity), .unobserved)
+        XCTAssertEqual(CumulativeQuantityObservation.from(sum: 0), .init(value: 0, observed: true))
+        XCTAssertEqual(CumulativeQuantityObservation.from(sum: 42.5), .init(value: 42.5, observed: true))
+    }
+
+    func testMissionStateSeparatesUnavailableFromInProgressAccessibility() {
+        XCTAssertEqual(MissionState.complete.accessibilityValue, "Complete")
+        XCTAssertEqual(MissionState.inProgress.accessibilityValue, "In progress")
+        XCTAssertEqual(MissionState.unavailable.accessibilityValue, "No data")
     }
 
     func testPersonalDefaultsAreExplicitAndLocal() {
@@ -1331,6 +1352,7 @@ final class DashboardDomainTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let cache = FileDashboardCache(url: directory.appendingPathComponent("dashboard-cache.json"))
         let sparse = health(date: "2026-07-13", sleepMinutes: 480)
+        XCTAssertFalse(sparse.stepsObserved)
         XCTAssertFalse(sparse.exerciseMinutesObserved)
         XCTAssertFalse(sparse.activeEnergyObserved)
         let record = DashboardCacheRecord(
@@ -1349,6 +1371,7 @@ final class DashboardDomainTests: XCTestCase {
         let loaded = try XCTUnwrap(cachedRecord)
 
         XCTAssertEqual(loaded, record)
+        XCTAssertFalse(try XCTUnwrap(loaded.snapshot.health).stepsObserved)
         XCTAssertFalse(try XCTUnwrap(loaded.snapshot.health).exerciseMinutesObserved)
         XCTAssertFalse(try XCTUnwrap(loaded.snapshot.health).activeEnergyObserved)
     }
@@ -1565,6 +1588,73 @@ final class DashboardDomainTests: XCTestCase {
         XCTAssertEqual(coordinator.snapshot?.selectedDate, FixtureHealthRepository.selectedDate)
         XCTAssertEqual(coordinator.snapshot?.health?.source, "fixture")
         XCTAssertNotNil(coordinator.snapshot?.health)
+    }
+
+    @MainActor
+    func testFixtureAppDependenciesSkipLiveHealthAndStartWithIsolatedMemoryState() async throws {
+        var liveHealthConstructions = 0
+        let first = AppLaunchDependencies.make(
+            launchArguments: ["-FixtureDashboard", "-ResetFixtureStore"],
+            liveHealth: {
+                liveHealthConstructions += 1
+                return ControlledHealthRepository()
+            }
+        )
+        let second = AppLaunchDependencies.make(
+            launchArguments: ["-FixtureDashboard", "-ResetFixtureStore"],
+            liveHealth: {
+                liveHealthConstructions += 1
+                return ControlledHealthRepository()
+            }
+        )
+
+        XCTAssertEqual(liveHealthConstructions, 0)
+        XCTAssertTrue(first.health is FixtureHealthRepository)
+        XCTAssertTrue(first.cache is MemoryDashboardCache)
+        let initialCache = await first.cache.load()
+        XCTAssertNil(initialCache)
+        try first.store.saveProfile(profile(sleepTargetMinutes: 420))
+        XCTAssertEqual(try second.store.loadProfile(), .default)
+    }
+
+    func testMissingActivityFixturePreservesObservedZeroButMarksMissingSelectionUnavailable() async throws {
+        let regular = try await FixtureHealthRepository().summariesForRecentDays(1)
+        let missing = try await FixtureHealthRepository(mode: .missingActivity).summariesForRecentDays(1)
+        let regularSelected = try XCTUnwrap(regular.first)
+        let missingSelected = try XCTUnwrap(missing.first)
+
+        XCTAssertTrue(regularSelected.stepsObserved)
+        XCTAssertTrue(regularSelected.exerciseMinutesObserved)
+        XCTAssertTrue(regularSelected.activeEnergyObserved)
+        XCTAssertFalse(missingSelected.stepsObserved)
+        XCTAssertFalse(missingSelected.exerciseMinutesObserved)
+        XCTAssertTrue(missingSelected.activeEnergyObserved)
+        XCTAssertEqual(missingSelected.steps, 0)
+        XCTAssertEqual(missingSelected.exerciseMinutes, 0)
+    }
+
+    @MainActor
+    func testMissingActivityLaunchArgumentUsesFixtureWithoutAuthorizingLiveHealth() async throws {
+        let live = ControlledHealthRepository(authorizationError: TestDashboardError.authorization)
+        let coordinator = AppCoordinator(
+            health: live,
+            store: try SwiftDataAppStore.inMemory(),
+            cache: MemoryDashboardCache(),
+            launchArguments: ["-FixtureDashboard", "-FixtureMissingActivity"]
+        )
+
+        await coordinator.refresh()
+
+        let authorizationRequestCount = await live.authorizationRequestCount
+        let requestedDayCounts = await live.requestedDayCounts
+        XCTAssertEqual(authorizationRequestCount, 0)
+        XCTAssertTrue(requestedDayCounts.isEmpty)
+        let selected = try XCTUnwrap(coordinator.snapshot?.health)
+        XCTAssertFalse(selected.stepsObserved)
+        XCTAssertFalse(selected.exerciseMinutesObserved)
+        guard case .fresh = coordinator.freshness else {
+            return XCTFail("Expected deterministic missing-activity fixture to refresh successfully")
+        }
     }
 
     @MainActor
@@ -1939,6 +2029,7 @@ private func shiftDateKey(_ value: String, by days: Int) -> String {
 private func health(
     date: String,
     sleepMinutes: Int? = nil,
+    steps: Int? = nil,
     exerciseMinutes: Int? = nil,
     activeEnergy: Int? = nil,
     restingHeartRate: Int? = nil,
@@ -1964,7 +2055,8 @@ private func health(
         sleepEnd: sleepEnd,
         longAwakenings: longAwakenings,
         sleepSegments: nil,
-        steps: 0,
+        steps: steps ?? 0,
+        stepsObserved: steps != nil,
         exerciseMinutes: exerciseMinutes ?? 0,
         exerciseMinutesObserved: exerciseMinutes != nil,
         activeEnergy: activeEnergy ?? 0,
@@ -2157,6 +2249,7 @@ private struct FixtureHealthSummary: Decodable {
             longAwakenings: longAwakenings,
             sleepSegments: sleepSegments,
             steps: steps ?? 0,
+            stepsObserved: steps != nil,
             exerciseMinutes: exerciseMinutes ?? 0,
             exerciseMinutesObserved: exerciseMinutes != nil,
             activeEnergy: activeEnergy ?? 0,

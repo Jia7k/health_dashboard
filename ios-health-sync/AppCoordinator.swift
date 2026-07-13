@@ -26,7 +26,15 @@ final class AppCoordinator: ObservableObject {
         selectedDate: @escaping () -> String = { AppCoordinator.localDate() }
     ) {
         fixtureMode = launchArguments.contains("-FixtureDashboard")
-        self.health = fixtureMode ? FixtureHealthRepository() : health
+            || launchArguments.contains("-FixtureMissingActivity")
+        if fixtureMode {
+            let mode: FixtureHealthRepository.Mode = launchArguments.contains("-FixtureMissingActivity")
+                ? .missingActivity
+                : .standard
+            self.health = FixtureHealthRepository(mode: mode)
+        } else {
+            self.health = health
+        }
         self.store = store
         self.cache = cache
         self.now = now

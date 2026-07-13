@@ -12,6 +12,7 @@ extension DashboardSnapshot {
     private enum CodingKeys: String, CodingKey {
         case selectedDate
         case health
+        case healthStepsObserved
         case healthExerciseMinutesObserved
         case healthActiveEnergyObserved
         case sleep
@@ -24,6 +25,10 @@ extension DashboardSnapshot {
         selectedDate = try container.decode(String.self, forKey: .selectedDate)
         var decodedHealth = try container.decodeIfPresent(HealthSummary.self, forKey: .health)
         if var health = decodedHealth {
+            let stepsObserved = try container.decodeIfPresent(
+                Bool.self,
+                forKey: .healthStepsObserved
+            ) ?? health.stepsObserved
             let exerciseObserved = try container.decodeIfPresent(
                 Bool.self,
                 forKey: .healthExerciseMinutesObserved
@@ -32,6 +37,7 @@ extension DashboardSnapshot {
                 Bool.self,
                 forKey: .healthActiveEnergyObserved
             ) ?? health.activeEnergyObserved
+            health.stepsObserved = stepsObserved
             health.exerciseMinutesObserved = exerciseObserved
             health.activeEnergyObserved = activeEnergyObserved
             decodedHealth = health
@@ -46,6 +52,10 @@ extension DashboardSnapshot {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(selectedDate, forKey: .selectedDate)
         try container.encodeIfPresent(health, forKey: .health)
+        try container.encodeIfPresent(
+            health?.stepsObserved,
+            forKey: .healthStepsObserved
+        )
         try container.encodeIfPresent(
             health?.exerciseMinutesObserved,
             forKey: .healthExerciseMinutesObserved

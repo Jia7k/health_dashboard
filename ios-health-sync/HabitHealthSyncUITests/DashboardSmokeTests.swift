@@ -1,5 +1,6 @@
 import XCTest
 
+@MainActor
 final class DashboardSmokeTests: XCTestCase {
     func testDailyCommandShowsCoreSections() {
         let app = launchFixtureDashboard()
@@ -49,6 +50,26 @@ final class DashboardSmokeTests: XCTestCase {
         XCTAssertEqual(app.buttons["today.refresh"].label, "Refresh dashboard")
     }
 
+    func testFixtureRefreshPublishesKnownFreshValuesWithoutStaleCache() {
+        let app = launchFixtureDashboard()
+
+        refreshFixtureDashboard(app, expectedSteps: "9,980")
+        XCTAssertEqual(metricValue(app, identifier: "today.metric.move.value"), "24")
+    }
+
+    func testMissingActivityFixtureShowsNoDataForMetricsAndMissions() {
+        let app = launchFixtureDashboard(extraArguments: ["-FixtureMissingActivity"])
+
+        refreshFixtureDashboard(app, expectedSteps: "No data")
+        XCTAssertEqual(metricValue(app, identifier: "today.metric.move.value"), "No data")
+        for identifier in ["today.mission.steps", "today.mission.exercise"] {
+            let mission = app.otherElements[identifier]
+            XCTAssertTrue(mission.waitForExistence(timeout: 5), "Missing mission: \(identifier)")
+            XCTAssertEqual(mission.value as? String, "No data")
+            XCTAssertTrue(mission.label.contains("No data"))
+        }
+    }
+
     func testMetricsUseCompactLabelsForStableColumns() {
         let app = launchFixtureDashboard()
 
@@ -56,6 +77,21 @@ final class DashboardSmokeTests: XCTestCase {
         for label in ["Sleep", "Steps", "Move"] {
             XCTAssertTrue(app.staticTexts[label].exists, "Missing compact metric label: \(label)")
         }
+    }
+
+    func testFreshnessIconDoesNotOverlapDetailAtLargestContentSize() {
+        let app = launchFixtureDashboard(extraArguments: [
+            "-UIPreferredContentSizeCategoryName",
+            "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+
+        XCTAssertTrue(app.images["today.freshness.icon"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["today.freshness.detail"].waitForExistence(timeout: 5))
+        XCTAssertFalse(
+            app.images["today.freshness.icon"].frame.intersects(
+                app.staticTexts["today.freshness.detail"].frame
+            )
+        )
     }
 
     func testFixtureDashboardLaunchIsStableAcrossRelaunch() {
@@ -69,10 +105,26 @@ final class DashboardSmokeTests: XCTestCase {
         XCTAssertTrue(app.otherElements["today.fuel"].exists)
     }
 
-    private func launchFixtureDashboard() -> XCUIApplication {
+    private func launchFixtureDashboard(extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-FixtureDashboard"]
+        app.launchArguments = ["-FixtureDashboard", "-ResetFixtureStore"] + extraArguments
         app.launch()
         return app
+    }
+
+    private func refreshFixtureDashboard(_ app: XCUIApplication, expectedSteps: String) {
+        let refresh = app.buttons["today.refresh"]
+        XCTAssertTrue(refresh.waitForExistence(timeout: 5))
+        refresh.tap()
+        XCTAssertTrue(app.staticTexts["Dashboard is current"].waitForExistence(timeout: 5))
+        let steps = app.otherElements["today.metric.steps.value"]
+        XCTAssertTrue(steps.waitForExistence(timeout: 5))
+        XCTAssertEqual(steps.value as? String, expectedSteps)
+    }
+
+    private func metricValue(_ app: XCUIApplication, identifier: String) -> String? {
+        let metric = app.otherElements[identifier]
+        XCTAssertTrue(metric.waitForExistence(timeout: 5), "Missing metric: \(identifier)")
+        return metric.value as? String
     }
 }

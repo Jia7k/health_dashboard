@@ -1,13 +1,56 @@
 import Foundation
 
 struct FixtureHealthRepository: HealthDataProviding {
+    enum Mode: Sendable {
+        case standard
+        case missingActivity
+    }
+
     static let selectedDate = "2026-07-13"
+    let mode: Mode
+
+    init(mode: Mode = .standard) {
+        self.mode = mode
+    }
 
     func requestAuthorization() async throws {}
 
     func summariesForRecentDays(_ count: Int) async throws -> [HealthSummary] {
         let boundedCount = max(1, min(count, 180))
-        return Array(Self.records.suffix(boundedCount))
+        return Array(Self.records.suffix(boundedCount)).map { record in
+            guard mode == .missingActivity, record.date == Self.selectedDate else { return record }
+            return Self.missingActivity(record)
+        }
+    }
+
+    private static func missingActivity(_ record: HealthSummary) -> HealthSummary {
+        HealthSummary(
+            date: record.date,
+            sleepMinutes: record.sleepMinutes,
+            mainSleepMinutes: record.mainSleepMinutes,
+            napMinutes: record.napMinutes,
+            inBedMinutes: record.inBedMinutes,
+            awakeMinutes: record.awakeMinutes,
+            coreSleepMinutes: record.coreSleepMinutes,
+            deepSleepMinutes: record.deepSleepMinutes,
+            remSleepMinutes: record.remSleepMinutes,
+            unspecifiedSleepMinutes: record.unspecifiedSleepMinutes,
+            sleepStart: record.sleepStart,
+            sleepEnd: record.sleepEnd,
+            longAwakenings: record.longAwakenings,
+            sleepSegments: record.sleepSegments,
+            steps: 0,
+            stepsObserved: false,
+            exerciseMinutes: 0,
+            exerciseMinutesObserved: false,
+            activeEnergy: record.activeEnergy,
+            activeEnergyObserved: record.activeEnergyObserved,
+            restingHeartRate: record.restingHeartRate,
+            averageHeartRate: record.averageHeartRate,
+            sleepingHeartRate: record.sleepingHeartRate,
+            heartRateVariabilitySDNN: record.heartRateVariabilitySDNN,
+            source: record.source
+        )
     }
 
     private static let records: [HealthSummary] = {
