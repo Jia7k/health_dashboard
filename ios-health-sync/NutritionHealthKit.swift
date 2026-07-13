@@ -423,6 +423,15 @@ enum NutritionMetadata {
             let rawValue = number.uint64Value
             guard rawValue >= 1 else { return nil }
             return Int(exactly: rawValue)
+        case "f", "d":
+            // HealthKit round-trips integer metadata as an integral double on device.
+            let rawValue = number.doubleValue
+            guard rawValue.isFinite,
+                  rawValue >= 1,
+                  rawValue.rounded(.towardZero) == rawValue else {
+                return nil
+            }
+            return Int(exactly: rawValue)
         default:
             return nil
         }

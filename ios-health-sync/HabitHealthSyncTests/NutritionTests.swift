@@ -146,6 +146,7 @@ final class NutritionTests: XCTestCase {
 
     func testNutritionMetadataAcceptsOnlyPositiveIntegerRevisions() {
         XCTAssertEqual(NutritionMetadata.revisionValue(from: NSNumber(value: 2)), 2)
+        XCTAssertEqual(NutritionMetadata.revisionValue(from: NSNumber(value: 2.0)), 2)
         XCTAssertNil(NutritionMetadata.revisionValue(from: NSNumber(value: true)))
         XCTAssertNil(NutritionMetadata.revisionValue(from: NSNumber(value: 2.5)))
         XCTAssertNil(NutritionMetadata.revisionValue(from: NSNumber(value: 0)))
@@ -162,9 +163,11 @@ final class NutritionTests: XCTestCase {
         }
     }
 
-    func testNutritionMetadataRejectsFloatingAndOutOfRangeRevisions() {
-        XCTAssertNil(NutritionMetadata.revisionValue(from: NSNumber(value: 2.0)))
+    func testNutritionMetadataRejectsNonIntegralNonFiniteAndOutOfRangeRevisions() {
         XCTAssertNil(NutritionMetadata.revisionValue(from: NSNumber(value: 2.5)))
+        XCTAssertNil(NutritionMetadata.revisionValue(from: NSNumber(value: Double.nan)))
+        XCTAssertNil(NutritionMetadata.revisionValue(from: NSNumber(value: Double.infinity)))
+        XCTAssertNil(NutritionMetadata.revisionValue(from: NSNumber(value: -1.0)))
         XCTAssertNil(
             NutritionMetadata.revisionValue(
                 from: NSNumber(value: UInt64(Int.max) + 1)
