@@ -126,6 +126,46 @@ final class MealAnalysisTests: XCTestCase {
         }
     }
 
+    func testSemanticValidationAcceptsDocumentedUpperBoundaries() throws {
+        let thirtyItems = try StrictMealResponseDecoder().decode(
+            estimateData { object in
+                var item = (object["items"] as! [[String: Any]])[0]
+                item["calories"] = ["lower": 0, "best": 1, "upper": 1]
+                item["proteinGrams"] = 0.0
+                item["carbohydrateGrams"] = 0.0
+                item["fatGrams"] = 0.0
+                item["fibreGrams"] = 0.0
+                object["items"] = Array(repeating: item, count: 30)
+            },
+            expectedRequestId: requestId
+        )
+        XCTAssertEqual(thirtyItems.items.count, 30)
+        XCTAssertEqual(Set(thirtyItems.items.map(\.id)).count, 30)
+
+        let maximumCalories = try StrictMealResponseDecoder().decode(
+            estimateData { object in
+                var item = (object["items"] as! [[String: Any]])[0]
+                item["calories"] = ["lower": 5_000, "best": 5_000, "upper": 5_000]
+                object["items"] = [item]
+            },
+            expectedRequestId: requestId
+        )
+        XCTAssertEqual(maximumCalories.nutrition.caloriesBest, 5_000)
+
+        let maximumMacro = try StrictMealResponseDecoder().decode(
+            estimateData { object in
+                var item = (object["items"] as! [[String: Any]])[0]
+                item["proteinGrams"] = 1_000.0
+                item["carbohydrateGrams"] = 0.0
+                item["fatGrams"] = 0.0
+                item["fibreGrams"] = 0.0
+                object["items"] = [item]
+            },
+            expectedRequestId: requestId
+        )
+        XCTAssertEqual(maximumMacro.nutrition.proteinGrams, 1_000)
+    }
+
     func testUnknownKeysAreRejectedAtEveryObjectLevelBeforeDecoding() {
         typealias Mutation = (inout [String: Any]) -> Void
         let cases: [Mutation] = [
@@ -141,6 +181,18 @@ final class MealAnalysisTests: XCTestCase {
                 calories["extraRange"] = 1
                 items[0]["calories"] = calories
                 object["items"] = items
+            },
+            { object in
+                var totals = object["totals"] as! [String: Any]
+                totals["extraTotals"] = true
+                object["totals"] = totals
+            },
+            { object in
+                var totals = object["totals"] as! [String: Any]
+                var calories = totals["calories"] as! [String: Any]
+                calories["extraTotalsRange"] = 1
+                totals["calories"] = calories
+                object["totals"] = totals
             },
             { object in
                 var clarification = object["clarification"] as! [String: Any]
@@ -258,6 +310,7 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(token)")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
         XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalAndRemoteCacheData)
+        XCTAssertEqual(request.timeoutInterval, 60)
         XCTAssertFalse(UserDefaults.standard.dictionaryRepresentation().values.contains {
             ($0 as? String) == token
         })
@@ -276,25 +329,132 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertTrue(bodyText.contains("2026-07-10T12:30:00.000+08:00"))
     }
 
-    func testHTTPAndTransportFailuresMapToTypedUserFacingErrors() async throws {
+    func testJPEGSizeLimitAcceptsExactlyTwoMiBAndRejectsOneByteMore() async throws {
+        var maximumJPEG = Data(repeating: 0x5a, count: 2 * 1_024 * 1_024)
+        maximumJPEG.replaceSubrange(0..<3, with: [0xff, 0xd8, 0xff])
+        var oversizedJPEG = maximumJPEG
+        oversizedJPEG.append(0x00)
+        let requestCount = LockedBox(0)
+        MealAnalysisURLProtocol.install { _ in
+            requestCount.withValue { $0 += 1 }
+            return successStub()
+        }
         let keychain = RecordingKeychainStore(token: UUID().uuidString)
         let client = try testClient(keychain: keychain)
-        let statusCases: [(Int, [String: String], MealAnalysisError)] = [
-            (401, [:], .authenticationRequired),
-            (413, [:], .requestTooLarge),
-            (429, ["Retry-After": "17"], .rateLimited(retryAfterSeconds: 17)),
-            (422, [:], .analysisRefused),
-            (504, [:], .timedOut),
-            (503, [:], .unavailable)
+
+        _ = try await client.analyze(validRequest(jpegData: maximumJPEG))
+        let error = await captureAsyncError {
+            try await client.analyze(validRequest(jpegData: oversizedJPEG))
+        }
+
+        XCTAssertEqual(error as? MealAnalysisError, .requestTooLarge)
+        XCTAssertEqual(requestCount.value, 1)
+        XCTAssertEqual(keychain.readCount, 1)
+    }
+
+    func testAllDocumentedProxyErrorsRequireMatchingStatusAndCode() async throws {
+        let keychain = RecordingKeychainStore(token: UUID().uuidString)
+        let client = try testClient(keychain: keychain)
+        let statusCases: [(Int, String, MealAnalysisError)] = [
+            (401, "AUTH_REQUIRED", .authenticationRequired),
+            (405, "METHOD_NOT_ALLOWED", .invalidRequest),
+            (415, "INVALID_CONTENT_TYPE", .invalidRequest),
+            (400, "INVALID_REQUEST", .invalidRequest),
+            (413, "REQUEST_TOO_LARGE", .requestTooLarge),
+            (429, "RATE_LIMITED", .rateLimited(retryAfterSeconds: 17)),
+            (422, "ANALYSIS_REFUSED", .analysisRefused),
+            (504, "UPSTREAM_TIMEOUT", .timedOut),
+            (503, "UPSTREAM_UNAVAILABLE", .unavailable),
+            (502, "INVALID_MODEL_OUTPUT", .invalidResponse),
+            (500, "INTERNAL_ERROR", .unavailable)
         ]
 
-        for (status, headers, expected) in statusCases {
+        for (status, code, expected) in statusCases {
             MealAnalysisURLProtocol.install { _ in
-                errorStub(status: status, headers: headers)
+                errorStub(
+                    status: status,
+                    code: code,
+                    headers: code == "RATE_LIMITED" ? ["Retry-After": "17"] : [:],
+                    retryAfterSeconds: code == "RATE_LIMITED" ? 29 : nil
+                )
             }
             let error = await captureAsyncError { try await client.analyze(validRequest()) }
-            XCTAssertEqual(error as? MealAnalysisError, expected, "status \(status)")
+            XCTAssertEqual(error as? MealAnalysisError, expected, "status \(status), code \(code)")
         }
+    }
+
+    func testProxyErrorEnvelopeFailsClosedAndUnknownVersionRequiresUpdate() async throws {
+        let client = try testClient(keychain: RecordingKeychainStore(token: UUID().uuidString))
+        let invalidCases: [(Int, Data)] = [
+            (401, proxyErrorData(code: "AUTH_REQUIRED") { $0["extraEnvelope"] = true }),
+            (401, proxyErrorData(code: "AUTH_REQUIRED") { object in
+                var error = object["error"] as! [String: Any]
+                error["extraError"] = true
+                object["error"] = error
+            }),
+            (401, proxyErrorData(code: "UNKNOWN_ERROR")),
+            (413, proxyErrorData(code: "AUTH_REQUIRED")),
+            (401, proxyErrorData(code: "AUTH_REQUIRED", retryAfterSeconds: 5)),
+            (429, proxyErrorData(code: "RATE_LIMITED", retryAfterSeconds: 0)),
+            (429, proxyErrorData(code: "RATE_LIMITED", retryAfterSeconds: 3_601)),
+            (429, proxyErrorData(code: "RATE_LIMITED", retryAfterSeconds: 1.5)),
+            (401, Data("not-json".utf8))
+        ]
+
+        for (index, value) in invalidCases.enumerated() {
+            MealAnalysisURLProtocol.install { _ in
+                proxyErrorStub(status: value.0, data: value.1)
+            }
+            let error = await captureAsyncError { try await client.analyze(validRequest()) }
+            XCTAssertEqual(error as? MealAnalysisError, .invalidResponse, "case \(index)")
+        }
+
+        MealAnalysisURLProtocol.install { _ in
+            proxyErrorStub(status: 401, data: proxyErrorData(schemaVersion: 2, code: "AUTH_REQUIRED"))
+        }
+        let versionError = await captureAsyncError { try await client.analyze(validRequest()) }
+        XCTAssertEqual(versionError as? MealAnalysisError, .updateRequired)
+    }
+
+    func testRateLimitUsesValidHeaderOtherwiseValidatedBodyMetadata() async throws {
+        let client = try testClient(keychain: RecordingKeychainStore(token: UUID().uuidString))
+
+        MealAnalysisURLProtocol.install { _ in
+            errorStub(
+                status: 429,
+                code: "RATE_LIMITED",
+                headers: ["Retry-After": "17"],
+                retryAfterSeconds: 29
+            )
+        }
+        let headerError = await captureAsyncError { try await client.analyze(validRequest()) }
+        XCTAssertEqual(headerError as? MealAnalysisError, .rateLimited(retryAfterSeconds: 17))
+
+        MealAnalysisURLProtocol.install { _ in
+            errorStub(
+                status: 429,
+                code: "RATE_LIMITED",
+                headers: ["Retry-After": "not-bounded-seconds"],
+                retryAfterSeconds: 29
+            )
+        }
+        let bodyError = await captureAsyncError { try await client.analyze(validRequest()) }
+        XCTAssertEqual(bodyError as? MealAnalysisError, .rateLimited(retryAfterSeconds: 29))
+
+        MealAnalysisURLProtocol.install { _ in
+            errorStub(
+                status: 429,
+                code: "RATE_LIMITED",
+                headers: ["Retry-After": "17"],
+                retryAfterSeconds: 0
+            )
+        }
+        let invalidBodyError = await captureAsyncError { try await client.analyze(validRequest()) }
+        XCTAssertEqual(invalidBodyError as? MealAnalysisError, .invalidResponse)
+    }
+
+    func testTransportFailuresMapToTypedUserFacingErrors() async throws {
+        let client = try testClient(keychain: RecordingKeychainStore(token: UUID().uuidString))
 
         for (transport, expected) in [
             (URLError.Code.timedOut, MealAnalysisError.timedOut),
@@ -357,6 +517,29 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertEqual(keychain.readCount, 2)
     }
 
+    func testCancellationReleasesActorBoundaryForSubsequentRequest() async throws {
+        let started = expectation(description: "request started")
+        let release = DispatchSemaphore(value: 0)
+        MealAnalysisURLProtocol.install { _ in
+            started.fulfill()
+            guard release.wait(timeout: .now() + 5) == .success else {
+                throw URLError(.timedOut)
+            }
+            return successStub()
+        }
+        let client = try testClient(keychain: RecordingKeychainStore(token: UUID().uuidString))
+        let first = Task { try await client.analyze(validRequest()) }
+        await fulfillment(of: [started], timeout: 2)
+
+        first.cancel()
+        release.signal()
+        let cancellation = await captureAsyncError { try await first.value }
+        XCTAssertTrue(cancellation is CancellationError)
+
+        MealAnalysisURLProtocol.install { _ in successStub() }
+        _ = try await client.analyze(validRequest())
+    }
+
     func testMealClientSourcesContainNoUserDefaultsPersistence() throws {
         let iosDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         for filename in ["KeychainStore.swift", "MealAnalysisClient.swift"] {
@@ -369,10 +552,13 @@ final class MealAnalysisTests: XCTestCase {
 private let requestId = UUID(uuidString: "12345678-1234-4123-8123-123456789abc")!
 private let jpegData = Data([0xff, 0xd8, 0xff, 0xe0, 0x01, 0x02, 0xff, 0xd9])
 
-private func validRequest(note: String? = "Less rice") -> MealAnalysisRequest {
+private func validRequest(
+    note: String? = "Less rice",
+    jpegData requestJPEGData: Data = jpegData
+) -> MealAnalysisRequest {
     MealAnalysisRequest(
         requestId: requestId,
-        jpegData: jpegData,
+        jpegData: requestJPEGData,
         note: note,
         locale: "en-SG",
         timeZone: "Asia/Singapore",
@@ -472,7 +658,24 @@ private func successStub() -> MealAnalysisURLProtocol.Stub {
     )
 }
 
-private func errorStub(status: Int, headers: [String: String]) -> MealAnalysisURLProtocol.Stub {
+private func errorStub(
+    status: Int,
+    code: String,
+    headers: [String: String] = [:],
+    retryAfterSeconds: Any? = nil
+) -> MealAnalysisURLProtocol.Stub {
+    proxyErrorStub(
+        status: status,
+        data: proxyErrorData(code: code, retryAfterSeconds: retryAfterSeconds),
+        headers: headers
+    )
+}
+
+private func proxyErrorStub(
+    status: Int,
+    data: Data,
+    headers: [String: String] = [:]
+) -> MealAnalysisURLProtocol.Stub {
     var fields = headers
     fields["Content-Type"] = "application/json; charset=utf-8"
     return MealAnalysisURLProtocol.Stub(
@@ -482,8 +685,29 @@ private func errorStub(status: Int, headers: [String: String]) -> MealAnalysisUR
             httpVersion: nil,
             headerFields: fields
         )!,
-        data: Data(#"{"schemaVersion":1,"error":{"code":"TEST","message":"Test error"}}"#.utf8)
+        data: data
     )
+}
+
+private func proxyErrorData(
+    schemaVersion: Int = 1,
+    code: String,
+    retryAfterSeconds: Any? = nil,
+    mutate: (inout [String: Any]) -> Void = { _ in }
+) -> Data {
+    var error: [String: Any] = [
+        "code": code,
+        "message": "Synthetic public error"
+    ]
+    if let retryAfterSeconds {
+        error["retryAfterSeconds"] = retryAfterSeconds
+    }
+    var object: [String: Any] = [
+        "schemaVersion": schemaVersion,
+        "error": error
+    ]
+    mutate(&object)
+    return try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
 }
 
 private func multipartNames(in body: String) -> [String] {

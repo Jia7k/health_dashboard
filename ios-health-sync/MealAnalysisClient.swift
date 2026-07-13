@@ -65,7 +65,12 @@ actor URLSessionMealAnalysisClient: MealAnalyzing {
             throw MealAnalysisError.invalidResponse
         }
         guard (200..<300).contains(http.statusCode) else {
-            throw mappedError(status: http.statusCode, response: http, data: data)
+            let error = try StrictProxyErrorDecoder().decode(
+                data,
+                status: http.statusCode,
+                retryAfterHeader: http.value(forHTTPHeaderField: "Retry-After")
+            )
+            throw error
         }
         guard isJSON(http.value(forHTTPHeaderField: "Content-Type")) else {
             throw MealAnalysisError.invalidResponse
@@ -109,7 +114,7 @@ actor URLSessionMealAnalysisClient: MealAnalyzing {
         var request = URLRequest(
             url: configuration.endpoint,
             cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
-            timeoutInterval: 30
+            timeoutInterval: 60
         )
         request.httpMethod = "POST"
         request.httpBody = body
@@ -127,37 +132,6 @@ actor URLSessionMealAnalysisClient: MealAnalyzing {
         return formatter.string(from: date)
     }
 
-    private func mappedError(status: Int, response: HTTPURLResponse, data: Data) -> MealAnalysisError {
-        switch status {
-        case 401:
-            return .authenticationRequired
-        case 413:
-            return .requestTooLarge
-        case 429:
-            return .rateLimited(retryAfterSeconds: retryAfterSeconds(response: response, data: data))
-        case 422:
-            return .analysisRefused
-        case 504:
-            return .timedOut
-        case 502:
-            return .invalidResponse
-        case 503, 500:
-            return .unavailable
-        default:
-            return .invalidResponse
-        }
-    }
-
-    private func retryAfterSeconds(response: HTTPURLResponse, data: Data) -> Int? {
-        if let rawValue = response.value(forHTTPHeaderField: "Retry-After"),
-           let value = Int(rawValue),
-           (1...3_600).contains(value) {
-            return value
-        }
-        return (try? JSONDecoder().decode(ProxyErrorEnvelope.self, from: data))?.error.retryAfterSeconds
-            .flatMap { (1...3_600).contains($0) ? $0 : nil }
-    }
-
     private func isJSON(_ contentType: String?) -> Bool {
         contentType?
             .split(separator: ";", maxSplits: 1)
@@ -167,12 +141,125 @@ actor URLSessionMealAnalysisClient: MealAnalyzing {
     }
 }
 
-private struct ProxyErrorEnvelope: Decodable {
-    struct ProxyError: Decodable {
-        let retryAfterSeconds: Int?
+private struct StrictProxyErrorDecoder {
+    private static let schemaVersion = 1
+    private static let envelopeKeys: Set<String> = ["schemaVersion", "error"]
+    private static let errorKeys: Set<String> = ["code", "message"]
+    private static let rateLimitedErrorKeys: Set<String> = ["code", "message", "retryAfterSeconds"]
+
+    func decode(_ data: Data, status: Int, retryAfterHeader: String?) throws -> MealAnalysisError {
+        do {
+            let object = try JSONSerialization.jsonObject(with: data)
+            guard let envelope = object as? [String: Any] else {
+                throw MealAnalysisError.invalidResponse
+            }
+            let version = try integer(from: envelope["schemaVersion"])
+            guard version == Self.schemaVersion else {
+                throw MealAnalysisError.updateRequired
+            }
+            guard Set(envelope.keys) == Self.envelopeKeys,
+                  let rawError = envelope["error"] as? [String: Any],
+                  let rawCode = rawError["code"] as? String,
+                  rawError["message"] is String,
+                  let code = ProxyErrorCode(rawValue: rawCode),
+                  code.status == status else {
+                throw MealAnalysisError.invalidResponse
+            }
+
+            let retryAfterSeconds: Int?
+            switch Set(rawError.keys) {
+            case Self.errorKeys:
+                retryAfterSeconds = nil
+            case Self.rateLimitedErrorKeys where code == .rateLimited:
+                let value = try integer(from: rawError["retryAfterSeconds"])
+                guard (1...3_600).contains(value) else {
+                    throw MealAnalysisError.invalidResponse
+                }
+                retryAfterSeconds = value
+            default:
+                throw MealAnalysisError.invalidResponse
+            }
+
+            return code.mealAnalysisError(
+                retryAfterSeconds: boundedRetryAfterHeader(retryAfterHeader) ?? retryAfterSeconds
+            )
+        } catch let error as MealAnalysisError {
+            throw error
+        } catch {
+            throw MealAnalysisError.invalidResponse
+        }
     }
 
-    let error: ProxyError
+    private func integer(from value: Any?) throws -> Int {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue.isFinite,
+              number.doubleValue.rounded(.towardZero) == number.doubleValue,
+              let value = Int(exactly: number.int64Value) else {
+            throw MealAnalysisError.invalidResponse
+        }
+        return value
+    }
+
+    private func boundedRetryAfterHeader(_ rawValue: String?) -> Int? {
+        guard let rawValue,
+              let value = Int(rawValue),
+              (1...3_600).contains(value) else {
+            return nil
+        }
+        return value
+    }
+}
+
+private enum ProxyErrorCode: String {
+    case authenticationRequired = "AUTH_REQUIRED"
+    case methodNotAllowed = "METHOD_NOT_ALLOWED"
+    case invalidContentType = "INVALID_CONTENT_TYPE"
+    case invalidRequest = "INVALID_REQUEST"
+    case requestTooLarge = "REQUEST_TOO_LARGE"
+    case rateLimited = "RATE_LIMITED"
+    case analysisRefused = "ANALYSIS_REFUSED"
+    case upstreamTimeout = "UPSTREAM_TIMEOUT"
+    case upstreamUnavailable = "UPSTREAM_UNAVAILABLE"
+    case invalidModelOutput = "INVALID_MODEL_OUTPUT"
+    case internalError = "INTERNAL_ERROR"
+
+    var status: Int {
+        switch self {
+        case .authenticationRequired: 401
+        case .methodNotAllowed: 405
+        case .invalidContentType: 415
+        case .invalidRequest: 400
+        case .requestTooLarge: 413
+        case .rateLimited: 429
+        case .analysisRefused: 422
+        case .upstreamTimeout: 504
+        case .upstreamUnavailable: 503
+        case .invalidModelOutput: 502
+        case .internalError: 500
+        }
+    }
+
+    func mealAnalysisError(retryAfterSeconds: Int?) -> MealAnalysisError {
+        switch self {
+        case .authenticationRequired:
+            return .authenticationRequired
+        case .methodNotAllowed, .invalidContentType, .invalidRequest:
+            return .invalidRequest
+        case .requestTooLarge:
+            return .requestTooLarge
+        case .rateLimited:
+            return .rateLimited(retryAfterSeconds: retryAfterSeconds)
+        case .analysisRefused:
+            return .analysisRefused
+        case .upstreamTimeout:
+            return .timedOut
+        case .upstreamUnavailable, .internalError:
+            return .unavailable
+        case .invalidModelOutput:
+            return .invalidResponse
+        }
+    }
 }
 
 private extension Data {

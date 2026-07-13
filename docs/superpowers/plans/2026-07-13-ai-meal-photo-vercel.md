@@ -77,9 +77,17 @@
 ## Stable Interfaces Produced by This Plan
 
 ```swift
-struct MealAnalysisConfiguration: Equatable, Sendable {
+struct MealAnalysisConfiguration: Sendable {
+    static let service = "com.local.HabitHealthSync"
+    static let account = "meal-proxy-token"
+
     let endpoint: URL
-    let accessToken: String
+    private let keychain: any KeychainStoring
+
+    init(endpoint: URL, keychain: any KeychainStoring = KeychainStore())
+    func token() throws -> String
+    func saveToken(_ token: String) throws
+    func deleteToken() throws
 }
 
 struct MealAnalysisRequest: Equatable, Sendable {
@@ -149,6 +157,8 @@ protocol PendingMealDraftStoring {
     func delete() throws
 }
 ```
+
+`MealAnalysisConfiguration` intentionally has no `accessToken` property and no `Equatable` conformance. The later Task 4 Keychain-only security requirement governs this interface: token save/load/delete uses the fixed generic-password service and account above, while configuration values contain only the endpoint and injected Keychain access.
 
 The proxy returns schema version `1`. The app rejects every unknown schema version with `updateRequired`; it does not decode unknown versions opportunistically.
 
