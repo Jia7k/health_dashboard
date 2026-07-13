@@ -133,17 +133,61 @@ extension Meal {
 
 enum NutritionAggregator {
     static func local(meals: [Meal], goal: Int?) -> DailyNutrition {
-        let values = meals
-            .filter { $0.status == .confirmed || $0.status == .healthKitFailed }
+        DailyNutrition(values: total(meals), provenance: .appMeals, goal: goal)
+    }
+
+    static func daily(
+        meals: [Meal],
+        health: DietaryHealthSnapshot?,
+        goal: Int?
+    ) -> DailyNutrition {
+        guard let health, health.hasAnySamples else {
+            return local(meals: meals, goal: goal)
+        }
+
+        let pendingCurrentRevisions = meals.filter { meal in
+            isIncluded(meal)
+                && health.currentOwnedRevisions[meal.id] != meal.revision
+        }
+        let absentOwnedMeals = pendingCurrentRevisions.filter { meal in
+            health.currentOwnedRevisions[meal.id] == nil
+        }
+        let representedCurrentRevisions = meals.filter { meal in
+            isIncluded(meal)
+                && health.currentOwnedRevisions[meal.id] == meal.revision
+        }
+        var values = health.totals
+        for meal in representedCurrentRevisions {
+            values.caloriesLower += meal.nutrition.caloriesLower - meal.nutrition.caloriesBest
+            values.caloriesUpper += meal.nutrition.caloriesUpper - meal.nutrition.caloriesBest
+        }
+        add(total(absentOwnedMeals), to: &values)
+        return DailyNutrition(
+            values: values,
+            provenance: pendingCurrentRevisions.isEmpty ? .healthKit : .healthKitPlusPending,
+            goal: goal
+        )
+    }
+
+    private static func total(_ meals: [Meal]) -> NutritionValues {
+        meals
+            .filter(isIncluded)
             .reduce(into: NutritionValues.zero) { total, meal in
-                total.caloriesBest += meal.nutrition.caloriesBest
-                total.caloriesLower += meal.nutrition.caloriesLower
-                total.caloriesUpper += meal.nutrition.caloriesUpper
-                total.proteinGrams += meal.nutrition.proteinGrams
-                total.carbohydrateGrams += meal.nutrition.carbohydrateGrams
-                total.fatGrams += meal.nutrition.fatGrams
-                total.fibreGrams += meal.nutrition.fibreGrams
+                add(meal.nutrition, to: &total)
             }
-        return DailyNutrition(values: values, provenance: .appMeals, goal: goal)
+    }
+
+    private static func isIncluded(_ meal: Meal) -> Bool {
+        meal.status == .confirmed || meal.status == .healthKitFailed
+    }
+
+    private static func add(_ value: NutritionValues, to total: inout NutritionValues) {
+        total.caloriesBest += value.caloriesBest
+        total.caloriesLower += value.caloriesLower
+        total.caloriesUpper += value.caloriesUpper
+        total.proteinGrams += value.proteinGrams
+        total.carbohydrateGrams += value.carbohydrateGrams
+        total.fatGrams += value.fatGrams
+        total.fibreGrams += value.fibreGrams
     }
 }

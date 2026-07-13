@@ -36,20 +36,17 @@ final class DashboardSmokeTests: XCTestCase {
         }
     }
 
-    func testMealCommandShowsUnavailableAlertAndReturnsToToday() {
+    func testMealCommandShowsManualEntrySurface() {
         let app = launchFixtureDashboard()
         let tabBar = app.tabBars.firstMatch
-        let today = tabBar.buttons["Today"]
 
-        XCTAssertTrue(today.waitForExistence(timeout: 5))
-        XCTAssertTrue(today.isSelected)
+        XCTAssertTrue(tabBar.buttons["Today"].waitForExistence(timeout: 5))
         tabBar.buttons["Meal"].tap()
 
-        let alert = app.alerts["Meal entry unavailable"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 3))
-        alert.buttons["OK"].tap()
-        XCTAssertTrue(app.navigationBars["Good Day Guild"].waitForExistence(timeout: 3))
-        XCTAssertTrue(today.isSelected)
+        XCTAssertTrue(app.navigationBars["Meals"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Manual Entry"].exists)
+        XCTAssertTrue(tabBar.buttons["Meal"].isSelected)
+        assertFiveStableTabLabels(in: tabBar)
     }
 
     func testTodayExposesAccessibleRefreshCommand() {

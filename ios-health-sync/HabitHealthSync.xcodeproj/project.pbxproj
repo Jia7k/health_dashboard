@@ -36,6 +36,11 @@
 		3C9000022C49000900000001 /* NutritionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C9000042C49000900000001 /* NutritionTests.swift */; };
 		3CA000012C4A000A00000001 /* MealPersistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CA000022C4A000A00000001 /* MealPersistence.swift */; };
 		3CB000012C4B000B00000001 /* NutritionHealthKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CB000022C4B000B00000001 /* NutritionHealthKit.swift */; };
+		3CC000012C4C000C00000001 /* NutritionSmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CC000022C4C000C00000001 /* NutritionSmokeTests.swift */; };
+		3CD000012C4D000D00000001 /* FixtureNutritionHealthProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CD000022C4D000D00000001 /* FixtureNutritionHealthProvider.swift */; };
+		3CE000012C4E000E00000001 /* FuelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CE000022C4E000E00000001 /* FuelView.swift */; };
+		3CF000012C4F000F00000001 /* MealEntryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CF000022C4F000F00000001 /* MealEntryView.swift */; };
+		3D0000012C50001000000001 /* MealHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D0000022C50001000000001 /* MealHistoryView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -72,6 +77,11 @@
 		3C9000042C49000900000001 /* NutritionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NutritionTests.swift; sourceTree = "<group>"; };
 		3CA000022C4A000A00000001 /* MealPersistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealPersistence.swift; sourceTree = "<group>"; };
 		3CB000022C4B000B00000001 /* NutritionHealthKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NutritionHealthKit.swift; sourceTree = "<group>"; };
+		3CC000022C4C000C00000001 /* NutritionSmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NutritionSmokeTests.swift; sourceTree = "<group>"; };
+		3CD000022C4D000D00000001 /* FixtureNutritionHealthProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FixtureNutritionHealthProvider.swift; sourceTree = "<group>"; };
+		3CE000022C4E000E00000001 /* FuelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuelView.swift; sourceTree = "<group>"; };
+		3CF000022C4F000F00000001 /* MealEntryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealEntryView.swift; sourceTree = "<group>"; };
+		3D0000022C50001000000001 /* MealHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealHistoryView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -127,8 +137,12 @@
 				3C6000042C46000600000001 /* DashboardComposer.swift */,
 				3C6000052C46000600000001 /* AppCoordinator.swift */,
 				3C6000062C46000600000001 /* FixtureHealthRepository.swift */,
+				3CD000022C4D000D00000001 /* FixtureNutritionHealthProvider.swift */,
 				3C7000032C47000700000001 /* RootTabView.swift */,
 				3C7000042C47000700000001 /* TodayView.swift */,
+				3CE000022C4E000E00000001 /* FuelView.swift */,
+				3CF000022C4F000F00000001 /* MealEntryView.swift */,
+				3D0000022C50001000000001 /* MealHistoryView.swift */,
 				3C8000042C48000800000001 /* QuestsView.swift */,
 				3C8000052C48000800000001 /* SleepView.swift */,
 				3C8000062C48000800000001 /* MoreView.swift */,
@@ -156,6 +170,7 @@
 			isa = PBXGroup;
 			children = (
 				2B10101D2C41000100000001 /* DashboardSmokeTests.swift */,
+				3CC000022C4C000C00000001 /* NutritionSmokeTests.swift */,
 			);
 			path = HabitHealthSyncUITests;
 			sourceTree = "<group>";
@@ -323,8 +338,12 @@
 				3C6000012C46000600000001 /* DashboardComposer.swift in Sources */,
 				3C6000022C46000600000001 /* AppCoordinator.swift in Sources */,
 				3C6000032C46000600000001 /* FixtureHealthRepository.swift in Sources */,
+				3CD000012C4D000D00000001 /* FixtureNutritionHealthProvider.swift in Sources */,
 				3C7000012C47000700000001 /* RootTabView.swift in Sources */,
 				3C7000022C47000700000001 /* TodayView.swift in Sources */,
+				3CE000012C4E000E00000001 /* FuelView.swift in Sources */,
+				3CF000012C4F000F00000001 /* MealEntryView.swift in Sources */,
+				3D0000012C50001000000001 /* MealHistoryView.swift in Sources */,
 				3C8000012C48000800000001 /* QuestsView.swift in Sources */,
 				3C8000022C48000800000001 /* SleepView.swift in Sources */,
 				3C8000032C48000800000001 /* MoreView.swift in Sources */,
@@ -348,6 +367,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				2B10100A2C41000100000001 /* DashboardSmokeTests.swift in Sources */,
+				3CC000012C4C000C00000001 /* NutritionSmokeTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -12,11 +12,12 @@ struct RootTabView: View {
     @ObservedObject var coordinator: AppCoordinator
     @Environment(\.scenePhase) private var scenePhase
     @State private var selection: AppTab = .today
-    @State private var showsMealUnavailable = false
+    @State private var showsMealActions = false
+    @State private var mealEditor: MealEditorRequest?
 
     var body: some View {
-        TabView(selection: tabSelection) {
-            TodayView(coordinator: coordinator, onLogMeal: showMealUnavailable)
+        TabView(selection: $selection) {
+            TodayView(coordinator: coordinator, onLogMeal: { showsMealActions = true })
                 .tag(AppTab.today)
                 .tabItem {
                     Label("Today", systemImage: "sun.max.fill")
@@ -30,7 +31,11 @@ struct RootTabView: View {
                         .accessibilityLabel("Quests")
                 }
 
-            Color.clear
+            MealHistoryView(
+                coordinator: coordinator,
+                onManualEntry: { mealEditor = MealEditorRequest(meal: nil) },
+                onEdit: { mealEditor = MealEditorRequest(meal: $0) }
+            )
                 .tag(AppTab.meal)
                 .tabItem {
                     Label("Meal", systemImage: "camera.fill")
@@ -55,10 +60,18 @@ struct RootTabView: View {
         .tint(.mint)
         .toolbarBackground(.visible, for: .tabBar)
         .preferredColorScheme(.dark)
-        .alert("Meal entry unavailable", isPresented: $showsMealUnavailable) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Meal tracking arrives in a later update.")
+        .confirmationDialog("Log meal", isPresented: $showsMealActions, titleVisibility: .visible) {
+            Button("Manual Entry") {
+                mealEditor = MealEditorRequest(meal: nil)
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .sheet(item: $mealEditor) { request in
+            MealEntryView(
+                meal: request.meal,
+                mealDate: coordinator.currentMealDate,
+                onSave: saveMeal
+            )
         }
         .task {
             await coordinator.refresh()
@@ -70,21 +83,13 @@ struct RootTabView: View {
         }
     }
 
-    private var tabSelection: Binding<AppTab> {
-        Binding(
-            get: { selection },
-            set: { newSelection in
-                if newSelection == .meal {
-                    showMealUnavailable()
-                } else {
-                    selection = newSelection
-                }
-            }
-        )
-    }
-
-    private func showMealUnavailable() {
-        showsMealUnavailable = true
+    private func saveMeal(_ meal: Meal) -> String? {
+        do {
+            try coordinator.saveMeal(meal)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
     }
 }
 

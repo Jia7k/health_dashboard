@@ -189,6 +189,171 @@ final class NutritionTests: XCTestCase {
         XCTAssertNil(result.goal)
     }
 
+    func testDailyAggregateUsesHealthPreservesOwnedRangesAndAddsMissingLocalRevisions() {
+        let owned = Meal.fixture(
+            id: UUID(uuidString: "00000000-0000-4000-8000-000000000101")!,
+            status: .confirmed,
+            revision: 2,
+            best: 500,
+            lower: 450,
+            upper: 550
+        )
+        var pending = Meal.fixture(
+            id: UUID(uuidString: "00000000-0000-4000-8000-000000000102")!,
+            status: .healthKitFailed,
+            revision: 3,
+            best: 300,
+            lower: 250,
+            upper: 380
+        )
+        pending.nutrition.proteinGrams = 12.5
+        let health = DietaryHealthSnapshot(
+            totals: NutritionValues(
+                caloriesBest: 700,
+                caloriesLower: 700,
+                caloriesUpper: 700,
+                proteinGrams: 30,
+                carbohydrateGrams: 70,
+                fatGrams: 20,
+                fibreGrams: 8
+            ),
+            hasAnySamples: true,
+            currentOwnedRevisions: [owned.id: owned.revision]
+        )
+
+        let result = NutritionAggregator.daily(
+            meals: [owned, pending],
+            health: health,
+            goal: nil
+        )
+
+        XCTAssertEqual(result.values.caloriesBest, 1_000)
+        XCTAssertEqual(result.values.caloriesLower, 900)
+        XCTAssertEqual(result.values.caloriesUpper, 1_130)
+        XCTAssertEqual(result.values.proteinGrams, 42.5)
+        XCTAssertEqual(result.provenance, .healthKitPlusPending)
+    }
+
+    func testDailyAggregateDoesNotDoubleCountAnOwnedCurrentRevision() {
+        let meal = Meal.fixture(status: .confirmed, revision: 4)
+        var healthValues = meal.nutrition
+        healthValues.caloriesLower = healthValues.caloriesBest
+        healthValues.caloriesUpper = healthValues.caloriesBest
+        let health = DietaryHealthSnapshot(
+            totals: healthValues,
+            hasAnySamples: true,
+            currentOwnedRevisions: [meal.id: meal.revision]
+        )
+
+        let result = NutritionAggregator.daily(meals: [meal], health: health, goal: 2_000)
+
+        XCTAssertEqual(result.values, meal.nutrition)
+        XCTAssertEqual(result.provenance, .healthKit)
+        XCTAssertEqual(result.goal, 2_000)
+    }
+
+    func testDailyAggregateDoesNotDoubleCountWhenHealthHasOlderOwnedRevision() {
+        let meal = Meal.fixture(status: .confirmed, revision: 2, best: 700, lower: 650, upper: 800)
+        var healthValues = meal.nutrition
+        healthValues.caloriesBest = 600
+        healthValues.caloriesLower = 600
+        healthValues.caloriesUpper = 600
+        let health = DietaryHealthSnapshot(
+            totals: healthValues,
+            hasAnySamples: true,
+            currentOwnedRevisions: [meal.id: 1]
+        )
+
+        let result = NutritionAggregator.daily(meals: [meal], health: health, goal: nil)
+
+        XCTAssertEqual(result.values, healthValues)
+        XCTAssertEqual(result.provenance, .healthKitPlusPending)
+    }
+
+    @MainActor
+    func testCoordinatorPublishesLocalMealBeforeHealthReconciliationCompletes() async throws {
+        let container = try AppModelContainer.makeInMemory()
+        let mealStore = SwiftDataMealStore(container: container)
+        let meal = Meal.fixture(
+            id: UUID(uuidString: "00000000-0000-4000-8000-000000000103")!,
+            status: .confirmed,
+            best: 650,
+            lower: 550,
+            upper: 780
+        )
+        let nutritionHealth = SuspendingNutritionHealthProvider(suspendingFirstQueryFor: meal.id)
+        let coordinator = AppCoordinator(
+            health: FixtureHealthRepository(),
+            store: SwiftDataAppStore(container: container),
+            cache: MemoryDashboardCache(),
+            mealStore: mealStore,
+            nutritionHealth: nutritionHealth,
+            reconciler: MealHealthKitReconciler(health: nutritionHealth, store: mealStore),
+            launchArguments: [],
+            selectedDate: { meal.mealDate }
+        )
+
+        try coordinator.saveMeal(meal)
+
+        XCTAssertEqual(try mealStore.meal(id: meal.id)?.nutrition.caloriesBest, 650)
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesBest, 650)
+        XCTAssertEqual(coordinator.meals.map(\.id), [meal.id])
+        await nutritionHealth.waitUntilFirstQueryIsSuspended()
+        XCTAssertNil(try mealStore.meal(id: meal.id)?.lastReconciledRevision)
+
+        nutritionHealth.releaseFirstQuery()
+        await waitUntilNutrition { coordinator.meals.first?.lastReconciledRevision == 1 }
+    }
+
+    @MainActor
+    func testCoordinatorDeleteRemovesFuelBeforeHealthDeletionCompletes() async throws {
+        let container = try AppModelContainer.makeInMemory()
+        let mealStore = SwiftDataMealStore(container: container)
+        var meal = Meal.fixture(
+            id: UUID(uuidString: "00000000-0000-4000-8000-000000000104")!,
+            status: .confirmed,
+            best: 500,
+            lower: 450,
+            upper: 600
+        )
+        meal.lastReconciledRevision = 1
+        let nutritionHealth = SuspendingNutritionHealthProvider(
+            suspendingFirstQueryFor: meal.id,
+            existing: DietarySampleReference.completeSet(for: meal, revision: 1)
+        )
+        try mealStore.save(meal)
+        let coordinator = AppCoordinator(
+            health: FixtureHealthRepository(),
+            store: SwiftDataAppStore(container: container),
+            cache: MemoryDashboardCache(),
+            mealStore: mealStore,
+            nutritionHealth: nutritionHealth,
+            reconciler: MealHealthKitReconciler(health: nutritionHealth, store: mealStore),
+            launchArguments: [],
+            selectedDate: { meal.mealDate }
+        )
+        await coordinator.refresh()
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesBest, 500)
+
+        try coordinator.deleteMeal(id: meal.id)
+
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesBest, 0)
+        XCTAssertTrue(coordinator.meals.isEmpty)
+        XCTAssertEqual(try mealStore.meal(id: meal.id)?.status, .deleted)
+        await nutritionHealth.waitUntilFirstQueryIsSuspended()
+        XCTAssertNil(try mealStore.meal(id: meal.id)?.lastHealthKitError)
+
+        nutritionHealth.suspendNextDietarySnapshot()
+        nutritionHealth.releaseFirstQuery()
+        await nutritionHealth.waitUntilDietarySnapshotIsSuspended()
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesBest, 0)
+        nutritionHealth.releaseDietarySnapshot()
+        await waitUntilNutrition {
+            (try? mealStore.meal(id: meal.id)?.lastReconciledRevision) == 2
+                && coordinator.dailyNutrition.values.caloriesBest == 0
+        }
+    }
+
     func testProfileUsesOnlyItsUserEnteredCalorieGoalForLocalNutrition() {
         var profile = AppProfile.default
         profile.dailyCalorieGoal = 2_250
@@ -1007,7 +1172,7 @@ private final class RecordingNutritionHealthProvider: NutritionHealthProviding, 
 private final class SuspendingNutritionHealthProvider: NutritionHealthProviding, @unchecked Sendable {
     private let lock = NSLock()
     private let suspendedMealID: UUID
-    private var storedExisting: [DietarySampleReference] = []
+    private var storedExisting: [DietarySampleReference]
     private var storedSaveCalls = 0
     private var storedQueryCalls = 0
     private var didSuspendFirstQuery = false
@@ -1015,9 +1180,18 @@ private final class SuspendingNutritionHealthProvider: NutritionHealthProviding,
     private var suspendedQuery: CheckedContinuation<[DietarySampleReference], Never>?
     private var suspendedSnapshot: [DietarySampleReference] = []
     private var suspensionWaiters: [CheckedContinuation<Void, Never>] = []
+    private var shouldSuspendNextDietarySnapshot = false
+    private var dietarySnapshotIsSuspended = false
+    private var suspendedDietarySnapshot: CheckedContinuation<DietaryHealthSnapshot, Never>?
+    private var suspendedDietarySnapshotValue: DietaryHealthSnapshot?
+    private var dietarySnapshotWaiters: [CheckedContinuation<Void, Never>] = []
 
-    init(suspendingFirstQueryFor mealID: UUID) {
+    init(
+        suspendingFirstQueryFor mealID: UUID,
+        existing: [DietarySampleReference] = []
+    ) {
         suspendedMealID = mealID
+        storedExisting = existing
     }
 
     var existing: [DietarySampleReference] {
@@ -1029,7 +1203,24 @@ private final class SuspendingNutritionHealthProvider: NutritionHealthProviding,
     }
 
     func dietarySnapshot(for date: Date) async throws -> DietaryHealthSnapshot {
-        try DietarySnapshotAggregator.snapshot(from: existing)
+        let snapshot = try DietarySnapshotAggregator.snapshot(from: existing)
+        let shouldSuspend = lock.withLock {
+            defer { shouldSuspendNextDietarySnapshot = false }
+            return shouldSuspendNextDietarySnapshot
+        }
+        guard shouldSuspend else { return snapshot }
+
+        return await withCheckedContinuation { continuation in
+            let waiters = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+                suspendedDietarySnapshot = continuation
+                suspendedDietarySnapshotValue = snapshot
+                dietarySnapshotIsSuspended = true
+                let waiters = dietarySnapshotWaiters
+                dietarySnapshotWaiters.removeAll()
+                return waiters
+            }
+            waiters.forEach { $0.resume() }
+        }
     }
 
     func samplesForMeal(id: UUID) async throws -> [DietarySampleReference] {
@@ -1098,6 +1289,40 @@ private final class SuspendingNutritionHealthProvider: NutritionHealthProviding,
         }
         release.0?.resume(returning: release.1)
     }
+
+    func suspendNextDietarySnapshot() {
+        lock.withLock {
+            shouldSuspendNextDietarySnapshot = true
+        }
+    }
+
+    func waitUntilDietarySnapshotIsSuspended() async {
+        await withCheckedContinuation { continuation in
+            let resumeImmediately = lock.withLock { () -> Bool in
+                if dietarySnapshotIsSuspended { return true }
+                dietarySnapshotWaiters.append(continuation)
+                return false
+            }
+            if resumeImmediately {
+                continuation.resume()
+            }
+        }
+    }
+
+    func releaseDietarySnapshot() {
+        let release = lock.withLock {
+            () -> (CheckedContinuation<DietaryHealthSnapshot, Never>?, DietaryHealthSnapshot?) in
+            dietarySnapshotIsSuspended = false
+            defer {
+                suspendedDietarySnapshot = nil
+                suspendedDietarySnapshotValue = nil
+            }
+            return (suspendedDietarySnapshot, suspendedDietarySnapshotValue)
+        }
+        if let snapshot = release.1 {
+            release.0?.resume(returning: snapshot)
+        }
+    }
 }
 
 private enum FailingOutcomeMealStoreError: LocalizedError {
@@ -1116,6 +1341,10 @@ private final class FailingOutcomeMealStore: MealStoring {
     init(base: SwiftDataMealStore, syncedFailures: Int) {
         self.base = base
         self.syncedFailures = syncedFailures
+    }
+
+    func allMeals() throws -> [Meal] {
+        try base.allMeals()
     }
 
     func meals(on date: String) throws -> [Meal] {
@@ -1243,6 +1472,18 @@ private extension SwiftDataMealStore {
         }
         return store
     }
+}
+
+@MainActor
+private func waitUntilNutrition(
+    timeoutNanoseconds: UInt64 = 2_000_000_000,
+    condition: @escaping @MainActor () -> Bool
+) async {
+    let start = ContinuousClock.now
+    while !condition() && ContinuousClock.now - start < .nanoseconds(timeoutNanoseconds) {
+        await Task.yield()
+    }
+    XCTAssertTrue(condition())
 }
 
 private func temporaryStoreLocations() throws -> (directory: URL, store: URL) {

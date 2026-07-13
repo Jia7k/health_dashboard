@@ -240,39 +240,12 @@ struct TodayView: View {
     }
 
     private var fuelBand: some View {
-        HStack(spacing: 12) {
-            Rectangle()
-                .fill(.cyan)
-                .frame(width: 3)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 8) {
-                sectionHeader("Fuel", systemImage: "fork.knife", color: .cyan)
-
-                HStack(alignment: .center, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("No nutrition data")
-                            .font(.body.weight(.medium))
-                        Text("Meals are not counted yet")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer(minLength: 8)
-
-                    Button("Log meal", action: onLogMeal)
-                        .buttonStyle(.borderedProminent)
-                        .tint(.cyan)
-                        .foregroundStyle(.black)
-                        .frame(minHeight: 44)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(16)
-        .background(Color(uiColor: .secondarySystemBackground))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("today.fuel")
+        FuelView(
+            nutrition: coordinator.dailyNutrition,
+            meals: coordinator.meals,
+            mealDate: coordinator.currentMealDate,
+            onLogMeal: onLogMeal
+        )
     }
 
     private func sectionHeader(_ title: String, systemImage: String, color: Color) -> some View {

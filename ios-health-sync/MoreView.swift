@@ -42,6 +42,7 @@ struct MoreView: View {
                 settingsRow("Guild progress", value: "Level \(snapshot.progress.level) · \(snapshot.progress.totalXP) XP")
                 settingsRow("Sleep coverage", value: "\(snapshot.sleep.coverage)%")
                 settingsRow("Recovery", value: recoverySummary(snapshot))
+                settingsRow("Meal sync", value: mealSyncSummary)
             } else {
                 Text("No data")
                     .foregroundStyle(.secondary)
@@ -192,6 +193,16 @@ struct MoreView: View {
 
     private var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+    }
+
+    private var mealSyncSummary: String {
+        let failed = coordinator.meals.filter { $0.status == .healthKitFailed }.count
+        let pending = coordinator.meals.filter {
+            $0.status == .confirmed && $0.lastReconciledRevision != $0.revision
+        }.count
+        if failed > 0 { return "\(failed) failed" }
+        if pending > 0 { return "\(pending) pending" }
+        return coordinator.meals.isEmpty ? "No meals" : "Current"
     }
 
     private var showsError: Binding<Bool> {

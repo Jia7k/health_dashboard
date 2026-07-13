@@ -185,6 +185,7 @@ enum MealStoreError: Error, Equatable {
 
 @MainActor
 protocol MealStoring: AnyObject {
+    func allMeals() throws -> [Meal]
     func meals(on date: String) throws -> [Meal]
     func meal(id: UUID) throws -> Meal?
     func save(_ meal: Meal) throws
@@ -206,6 +207,16 @@ final class SwiftDataMealStore: MealStoring {
     init(container: ModelContainer) {
         self.container = container
         context = container.mainContext
+    }
+
+    func allMeals() throws -> [Meal] {
+        try context.fetch(FetchDescriptor<StoredMeal>())
+            .filter { $0.status != MealStatus.deleted.rawValue }
+            .map { try $0.domainMeal() }
+            .sorted {
+                if $0.capturedAt != $1.capturedAt { return $0.capturedAt > $1.capturedAt }
+                return $0.id.uuidString < $1.id.uuidString
+            }
     }
 
     func meals(on date: String) throws -> [Meal] {
