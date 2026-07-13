@@ -1,10 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
+import { createServer, request as createHttpRequest } from "node:http";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { tokenDigest } from "../meal-proxy/lib/auth.mjs";
 import { createMealEstimateHandler } from "../meal-proxy/lib/handler.mjs";
+import { MAX_IMAGE_BYTES } from "../meal-proxy/lib/multipart.mjs";
 import vercelMealEstimateHandler from "../meal-proxy/api/meal-estimate.mjs";
 
 const ACCESS_TOKEN = "test-access-token-with-enough-entropy";
@@ -118,6 +121,52 @@ function response() {
   };
 }
 
+function sendHttpRequest(port, payload) {
+  return new Promise((resolve, reject) => {
+    const clientRequest = createHttpRequest({
+      host: "127.0.0.1",
+      port,
+      method: "POST",
+      path: "/api/meal-estimate",
+      agent: false,
+      headers: {
+        authorization: `Bearer ${ACCESS_TOKEN}`,
+        "content-type": payload.contentType,
+        "content-length": String(payload.body.length),
+        connection: "close"
+      }
+    }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => {
+        resolve({
+          statusCode: res.statusCode,
+          headers: res.headers,
+          body: Buffer.concat(chunks).toString("utf8")
+        });
+      });
+    });
+    clientRequest.on("error", reject);
+    clientRequest.setTimeout(2_000, () => {
+      clientRequest.destroy(new Error("timed out waiting for the meal proxy response"));
+    });
+
+    let offset = 0;
+    const writeNextChunk = () => {
+      if (offset === payload.body.length) {
+        clientRequest.end();
+        return;
+      }
+      const end = Math.min(offset + 16_384, payload.body.length);
+      const canContinue = clientRequest.write(payload.body.subarray(offset, end));
+      offset = end;
+      if (canContinue) setTimeout(writeNextChunk, 1);
+      else clientRequest.once("drain", () => setTimeout(writeNextChunk, 1));
+    };
+    writeNextChunk();
+  });
+}
+
 function dependencies(overrides = {}) {
   return {
     env: {
@@ -205,6 +254,73 @@ test("invalid image counts, MIME, magic bytes, and size are rejected before anal
   }
 
   assert.equal(analyzerCalls, 0);
+});
+
+test("a JPEG exactly at the 2 MiB image boundary is accepted and cleared", async () => {
+  const boundaryImage = Buffer.concat([
+    JPEG,
+    Buffer.alloc(MAX_IMAGE_BYTES - JPEG.length, 0x5a)
+  ]);
+  let analyzerCalls = 0;
+  let imageReference;
+  const result = await invoke({
+    payload: multipart({ files: [imageFile({ bytes: boundaryImage })] })
+  }, {
+    analyze: async (input) => {
+      analyzerCalls += 1;
+      imageReference = input.image;
+      assert.equal(input.image.length, MAX_IMAGE_BYTES);
+      assert.deepEqual(input.image.subarray(0, JPEG.length), JPEG);
+      return validEstimate();
+    }
+  });
+
+  assert.equal(result.res.statusCode, 200);
+  assert.equal(analyzerCalls, 1);
+  assert.ok(imageReference.every((byte) => byte === 0));
+});
+
+test("an oversized multipart request receives a stable JSON 413 over real HTTP", async () => {
+  let analyzerCalls = 0;
+  const requestDestroyErrors = [];
+  const handler = createMealEstimateHandler(dependencies({
+    analyze: async () => {
+      analyzerCalls += 1;
+      return validEstimate();
+    }
+  }));
+  const server = createServer((req, res) => {
+    const destroy = req.destroy;
+    req.destroy = function trackedDestroy(...args) {
+      if (args[0]) requestDestroyErrors.push(args[0]);
+      return destroy.apply(this, args);
+    };
+    void handler(req, res);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+
+  try {
+    const payload = multipart({
+      fields: { ...DEFAULT_FIELDS, note: "x".repeat(4 * 1024 * 1024) }
+    });
+    const result = await sendHttpRequest(server.address().port, payload);
+    const body = JSON.parse(result.body);
+
+    assert.equal(result.statusCode, 413);
+    assert.equal(result.headers["cache-control"], "no-store");
+    assert.equal(body.schemaVersion, 1);
+    assert.deepEqual(body.error, {
+      code: "REQUEST_TOO_LARGE",
+      message: "The meal request is too large."
+    });
+    assert.equal(analyzerCalls, 0);
+    assert.deepEqual(requestDestroyErrors, []);
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+  }
 });
 
 test("unknown, repeated, and non-image file fields are rejected", async () => {

@@ -1,6 +1,6 @@
 import Busboy from "busboy";
-import { Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { once } from "node:events";
+import { finished } from "node:stream/promises";
 import {
   isAcceptedTextField,
   requestError,
@@ -15,6 +15,7 @@ export async function parseMealMultipart(req) {
   const imageChunks = [];
   let imageCount = 0;
   let failureCode = null;
+  let parserError = null;
 
   let parser;
   try {
@@ -24,7 +25,7 @@ export async function parseMealMultipart(req) {
         files: 1,
         fields: 6,
         parts: 7,
-        fileSize: MAX_IMAGE_BYTES
+        fileSize: MAX_IMAGE_BYTES + 1
       }
     });
   } catch {
@@ -63,26 +64,54 @@ export async function parseMealMultipart(req) {
       failureCode = failureCode ?? "INVALID_REQUEST";
     });
   }
-
-  let totalBytes = 0;
-  const requestGuard = new Transform({
-    transform(chunk, _encoding, callback) {
-      totalBytes += chunk.length;
-      if (totalBytes > MAX_REQUEST_BYTES) {
-        callback(requestError("REQUEST_TOO_LARGE"));
-        return;
-      }
-      callback(null, chunk);
-    }
+  parser.on("error", (error) => {
+    parserError = parserError ?? error;
   });
 
+  let totalBytes = 0;
+  let requestTooLarge = false;
+
   try {
-    await pipeline(req, requestGuard, parser);
+    for await (const chunk of req) {
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_REQUEST_BYTES) {
+        if (!requestTooLarge) {
+          requestTooLarge = true;
+          parser.destroy();
+          discardChunks(imageChunks);
+        }
+        continue;
+      }
+      if (parserError) continue;
+
+      try {
+        if (!parser.write(chunk)) await once(parser, "drain");
+      } catch (error) {
+        parserError = parserError ?? error;
+      }
+    }
+
+    if (requestTooLarge) {
+      await finished(parser, { cleanup: true }).catch(() => {});
+      throw requestError("REQUEST_TOO_LARGE");
+    }
+    if (parserError) {
+      parser.destroy();
+      await finished(parser, { cleanup: true }).catch(() => {});
+      throw parserError;
+    }
+
+    parser.end();
+    await finished(parser, { cleanup: true });
     if (failureCode) throw requestError(failureCode);
     if (imageCount !== 1) throw requestError();
 
     const validatedFields = validateMealRequestFields(fields);
     const image = Buffer.concat(imageChunks);
+    if (image.length > MAX_IMAGE_BYTES) {
+      image.fill(0);
+      throw requestError("REQUEST_TOO_LARGE");
+    }
     if (image.length < 3 || image[0] !== 0xff || image[1] !== 0xd8 || image[2] !== 0xff) {
       image.fill(0);
       throw requestError();
@@ -95,6 +124,11 @@ export async function parseMealMultipart(req) {
     if (error?.code === "INVALID_REQUEST") throw error;
     throw requestError();
   } finally {
-    for (const chunk of imageChunks) chunk.fill(0);
+    discardChunks(imageChunks);
   }
+}
+
+function discardChunks(chunks) {
+  for (const chunk of chunks) chunk.fill(0);
+  chunks.length = 0;
 }
