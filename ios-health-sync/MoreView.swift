@@ -8,7 +8,7 @@ struct MoreView: View {
     @State private var sleepTargetMinutes = AppProfile.default.sleepTargetMinutes
     @State private var savedTargetMinutes: Int?
     @State private var calorieGoalText = ""
-    @State private var calorieGoalStatus: String?
+    @State private var calorieGoalSettings = CalorieGoalSettings()
     @State private var isUpdatingCalorieGoalProgrammatically = false
     @State private var errorMessage: String?
     @FocusState private var isCalorieGoalFocused: Bool
@@ -38,9 +38,12 @@ struct MoreView: View {
             }
             .task { loadProfile() }
             .alert("Settings update failed", isPresented: showsError) {
-                Button("OK", role: .cancel) { errorMessage = nil }
+                Button("OK", role: .cancel) {
+                    errorMessage = nil
+                    calorieGoalSettings.dismissError()
+                }
             } message: {
-                Text(errorMessage ?? "Try again.")
+                Text(displayedErrorMessage ?? "Try again.")
             }
         }
     }
@@ -163,20 +166,30 @@ struct MoreView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            TextField("Daily calories", text: $calorieGoalText)
-                .keyboardType(.numberPad)
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .focused($isCalorieGoalFocused)
-                .accessibilityLabel("Daily calorie goal")
-                .accessibilityIdentifier("more.calorieGoal.field")
-                .onChange(of: calorieGoalText) { _, _ in
-                    if isUpdatingCalorieGoalProgrammatically {
-                        isUpdatingCalorieGoalProgrammatically = false
-                    } else {
-                        calorieGoalStatus = nil
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Daily calorie goal")
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("more.calorieGoal.label")
+                TextField("500-10,000 kcal", text: $calorieGoalText)
+                    .keyboardType(.numberPad)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .focused($isCalorieGoalFocused)
+                    .accessibilityLabel("Daily calorie goal")
+                    .accessibilityIdentifier("more.calorieGoal.field")
+                    .onChange(of: calorieGoalText) { _, _ in
+                        if isUpdatingCalorieGoalProgrammatically {
+                            isUpdatingCalorieGoalProgrammatically = false
+                        } else {
+                            calorieGoalSettings.clearStatus()
+                        }
                     }
-                }
+                Text("Whole number from 500 to 10,000 kcal.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if let validationMessage = calorieGoalValidationMessage {
                 Label(validationMessage, systemImage: "exclamationmark.triangle.fill")
@@ -188,8 +201,8 @@ struct MoreView: View {
 
             calorieGoalActions
 
-            if let calorieGoalStatus {
-                Label(calorieGoalStatus, systemImage: "checkmark.circle.fill")
+            if let status = calorieGoalSettings.status {
+                Label(status, systemImage: "checkmark.circle.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.mint)
                     .fixedSize(horizontal: false, vertical: true)
@@ -315,9 +328,17 @@ struct MoreView: View {
 
     private var showsError: Binding<Bool> {
         Binding(
-            get: { errorMessage != nil },
-            set: { if !$0 { errorMessage = nil } }
+            get: { displayedErrorMessage != nil },
+            set: { isPresented in
+                guard !isPresented else { return }
+                errorMessage = nil
+                calorieGoalSettings.dismissError()
+            }
         )
+    }
+
+    private var displayedErrorMessage: String? {
+        calorieGoalSettings.errorMessage ?? errorMessage
     }
 
     private func settingsRow(_ title: String, value: String) -> some View {
@@ -346,7 +367,7 @@ struct MoreView: View {
             let profile = try store.loadProfile()
             sleepTargetMinutes = profile.sleepTargetMinutes
             calorieGoalText = profile.dailyCalorieGoal.map(String.init) ?? ""
-            calorieGoalStatus = nil
+            calorieGoalSettings.clearStatus()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -375,21 +396,47 @@ struct MoreView: View {
     }
 
     private func persistCalorieGoal(_ goal: Int?) {
+        guard calorieGoalSettings.persist(goal: goal, store: store) else { return }
+        let updatedText = goal.map(String.init) ?? ""
+        if calorieGoalText != updatedText {
+            isUpdatingCalorieGoalProgrammatically = true
+            calorieGoalText = updatedText
+        }
+        coordinator.reloadLocalNutrition()
+    }
+}
+
+@MainActor
+struct CalorieGoalSettings {
+    private(set) var status: String?
+    private(set) var errorMessage: String?
+
+    mutating func persist(
+        goal: Int?,
+        store: any AppStoring,
+        now: () -> Date = { Date() }
+    ) -> Bool {
+        status = nil
+        errorMessage = nil
         do {
             var profile = try store.loadProfile()
             profile.dailyCalorieGoal = goal
-            profile.updatedAt = Date()
+            profile.updatedAt = now()
             try store.saveProfile(profile)
-            let updatedText = goal.map(String.init) ?? ""
-            if calorieGoalText != updatedText {
-                isUpdatingCalorieGoalProgrammatically = true
-                calorieGoalText = updatedText
-            }
-            calorieGoalStatus = goal == nil ? "Fuel target cleared" : "Fuel target saved"
-            coordinator.reloadLocalNutrition()
+            status = goal == nil ? "Fuel target cleared" : "Fuel target saved"
+            return true
         } catch {
             errorMessage = error.localizedDescription
+            return false
         }
+    }
+
+    mutating func clearStatus() {
+        status = nil
+    }
+
+    mutating func dismissError() {
+        errorMessage = nil
     }
 }
 

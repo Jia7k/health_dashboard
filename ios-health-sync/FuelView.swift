@@ -245,7 +245,8 @@ struct FuelGoalPresentation: Equatable {
     }
 
     var overage: Int {
-        max(current - goal, 0)
+        guard current > goal else { return 0 }
+        return current - goal
     }
 
     var text: String {

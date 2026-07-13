@@ -1152,18 +1152,51 @@ final class NutritionTests: XCTestCase {
 
     func testCalorieGoalInputAcceptsBlankAndInclusiveWholeNumberBounds() {
         XCTAssertEqual(CalorieGoalInput.parse(""), .success(nil))
+        XCTAssertEqual(CalorieGoalInput.parse(" \n\t "), .success(nil))
+        XCTAssertEqual(CalorieGoalInput.parse(" 2250 \n"), .success(2_250))
         XCTAssertEqual(CalorieGoalInput.parse("500"), .success(500))
         XCTAssertEqual(CalorieGoalInput.parse("10000"), .success(10_000))
     }
 
     func testCalorieGoalInputRejectsOutOfRangeAndNonWholeValues() {
-        for value in ["499", "10001", "2250.5", "two thousand"] {
+        for value in [
+            "499",
+            "10001",
+            "2250.5",
+            "+2250",
+            "-2250",
+            "٢٢٥٠",
+            "999999999999999999999999999999999999999999",
+            "two thousand"
+        ] {
             XCTAssertEqual(
                 CalorieGoalInput.parse(value),
                 .failure(.invalid),
                 "Expected \(value) to be invalid"
             )
         }
+    }
+
+    @MainActor
+    func testCalorieGoalSettingsClearsPriorSuccessWhenClearPersistenceFails() {
+        let store = CalorieGoalSettingsTestStore()
+        var settings = CalorieGoalSettings()
+        let savedAt = Date(timeIntervalSince1970: 900)
+
+        XCTAssertTrue(settings.persist(goal: 2_250, store: store, now: { savedAt }))
+        XCTAssertEqual(settings.status, "Fuel target saved")
+        XCTAssertNil(settings.errorMessage)
+        XCTAssertEqual(store.profile.dailyCalorieGoal, 2_250)
+
+        store.saveError = CalorieGoalSettingsTestError.save
+        XCTAssertFalse(settings.persist(goal: nil, store: store, now: { savedAt.addingTimeInterval(1) }))
+
+        XCTAssertNil(settings.status)
+        XCTAssertEqual(settings.errorMessage, "Synthetic calorie goal save failure")
+        XCTAssertEqual(store.profile.dailyCalorieGoal, 2_250)
+
+        settings.dismissError()
+        XCTAssertNil(settings.errorMessage)
     }
 
     @MainActor
@@ -1234,6 +1267,26 @@ final class NutritionTests: XCTestCase {
             presentation.accessibilityValue,
             "2,400 of 2,250 kilocalories, 150 kilocalories over goal"
         )
+    }
+
+    func testFuelGoalPresentationDoesNotOverflowForExtremeNegativeCurrentCalories() throws {
+        let nutrition = DailyNutrition(
+            values: NutritionValues(
+                caloriesBest: .min,
+                caloriesLower: .min,
+                caloriesUpper: .min,
+                proteinGrams: 0,
+                carbohydrateGrams: 0,
+                fatGrams: 0,
+                fibreGrams: 0
+            ),
+            provenance: .healthKit,
+            goal: 500
+        )
+        let presentation = try XCTUnwrap(FuelGoalPresentation(nutrition: nutrition))
+
+        XCTAssertEqual(presentation.overage, 0)
+        XCTAssertEqual(presentation.progress, 0)
     }
 
     func testMealValidationEnforcesRequiredNutritionBoundaries() {
@@ -2467,6 +2520,35 @@ private final class ControlledDietaryReadProvider: NutritionHealthProviding, @un
             result.0?.resume(returning: snapshot)
         }
     }
+}
+
+private enum CalorieGoalSettingsTestError: LocalizedError {
+    case save
+
+    var errorDescription: String? {
+        "Synthetic calorie goal save failure"
+    }
+}
+
+@MainActor
+private final class CalorieGoalSettingsTestStore: AppStoring {
+    private(set) var profile = AppProfile.default
+    var saveError: Error?
+
+    func loadProfile() throws -> AppProfile {
+        profile
+    }
+
+    func saveProfile(_ profile: AppProfile) throws {
+        if let saveError { throw saveError }
+        self.profile = profile
+    }
+
+    func loadHabits() throws -> [Habit] { [] }
+    func saveHabit(_ habit: Habit) throws {}
+    func loadEntries() throws -> [HabitEntry] { [] }
+    func saveEntry(_ entry: HabitEntry) throws {}
+    func setCompletion(habitID: String, date: String, completed: Bool) throws {}
 }
 
 private enum FailingOutcomeMealStoreError: LocalizedError {

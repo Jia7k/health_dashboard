@@ -149,7 +149,13 @@ final class NutritionSmokeTests: XCTestCase {
     func testCalorieGoalUpdatesFuelWithoutHealthRefreshThenClearRemovesIt() {
         let app = launchNutritionFixture(extraArguments: ["-FixtureNutritionMeal"])
         openCalorieGoal(in: app)
+        let visibleLabel = app.staticTexts["more.calorieGoal.label"]
+        XCTAssertTrue(visibleLabel.waitForExistence(timeout: 3))
+        XCTAssertTrue(visibleLabel.isHittable)
+        XCTAssertEqual(visibleLabel.label, "Daily calorie goal")
         enter("2250", in: "more.calorieGoal.field", app: app)
+        XCTAssertTrue(visibleLabel.exists)
+        XCTAssertTrue(visibleLabel.isHittable)
 
         let save = app.buttons["more.calorieGoal.save"]
         save.scrollToVisible(in: app)
@@ -319,6 +325,13 @@ final class NutritionSmokeTests: XCTestCase {
         let app = launchNutritionFixture(extraArguments: extraArguments + ["-FixtureNutritionMeal"])
         openCalorieGoal(in: app)
         enter("2250", in: "more.calorieGoal.field", app: app)
+        let visibleLabel = app.staticTexts["more.calorieGoal.label"]
+        XCTAssertTrue(visibleLabel.waitForExistence(timeout: 3))
+        XCTAssertTrue(visibleLabel.isHittable)
+        XCTAssertEqual(app.textFields["more.calorieGoal.field"].value as? String, "2250")
+        Thread.sleep(forTimeInterval: 0.5)
+        try writeScreenshot(app.screenshot(), name: "task6-more-\(suffix).png")
+
         let save = app.buttons["more.calorieGoal.save"]
         save.scrollToVisible(in: app)
         XCTAssertTrue(save.isHittable)
@@ -327,8 +340,6 @@ final class NutritionSmokeTests: XCTestCase {
         clear.scrollToVisible(in: app)
         XCTAssertTrue(clear.isHittable)
         XCTAssertFalse(save.frame.intersects(clear.frame))
-        Thread.sleep(forTimeInterval: 0.5)
-        try writeScreenshot(app.screenshot(), name: "task6-more-\(suffix).png")
 
         app.tabBars.buttons["Today"].tap()
         let goalProgress = app.progressIndicators["fuel.goalProgress"]
