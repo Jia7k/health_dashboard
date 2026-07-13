@@ -35,6 +35,22 @@ final class MealAnalysisTests: XCTestCase {
         )
     }
 
+    func testOversizedRawSuccessSchemaVersionFailsClosed() {
+        let data = replacingRawJSONInteger(
+            in: validEstimateData(),
+            field: "schemaVersion",
+            existingValue: "1",
+            rawValue: "18446744073709551617"
+        )
+
+        XCTAssertEqual(
+            captureError {
+                try StrictMealResponseDecoder().decode(data, expectedRequestId: requestId)
+            } as? MealAnalysisError,
+            .invalidResponse
+        )
+    }
+
     func testTotalsAreRecomputedFromItemsAndMacroMismatchWarningIsDerived() throws {
         let decoder = StrictMealResponseDecoder()
         let estimate = try decoder.decode(validEstimateData(), expectedRequestId: requestId)
@@ -416,6 +432,40 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertEqual(versionError as? MealAnalysisError, .updateRequired)
     }
 
+    func testOversizedRawErrorSchemaVersionFailsClosed() async throws {
+        let data = replacingRawJSONInteger(
+            in: proxyErrorData(code: "AUTH_REQUIRED"),
+            field: "schemaVersion",
+            existingValue: "1",
+            rawValue: "18446744073709551617"
+        )
+        MealAnalysisURLProtocol.install { _ in
+            proxyErrorStub(status: 401, data: data)
+        }
+        let client = try testClient(keychain: RecordingKeychainStore(token: UUID().uuidString))
+
+        let error = await captureAsyncError { try await client.analyze(validRequest()) }
+
+        XCTAssertEqual(error as? MealAnalysisError, .invalidResponse)
+    }
+
+    func testOversizedRawRetryAfterSecondsFailsClosed() async throws {
+        let data = replacingRawJSONInteger(
+            in: proxyErrorData(code: "RATE_LIMITED", retryAfterSeconds: 29),
+            field: "retryAfterSeconds",
+            existingValue: "29",
+            rawValue: "18446744073709551617"
+        )
+        MealAnalysisURLProtocol.install { _ in
+            proxyErrorStub(status: 429, data: data)
+        }
+        let client = try testClient(keychain: RecordingKeychainStore(token: UUID().uuidString))
+
+        let error = await captureAsyncError { try await client.analyze(validRequest()) }
+
+        XCTAssertEqual(error as? MealAnalysisError, .invalidResponse)
+    }
+
     func testRateLimitUsesValidHeaderOtherwiseValidatedBodyMetadata() async throws {
         let client = try testClient(keychain: RecordingKeychainStore(token: UUID().uuidString))
 
@@ -545,6 +595,15 @@ final class MealAnalysisTests: XCTestCase {
         for filename in ["KeychainStore.swift", "MealAnalysisClient.swift"] {
             let source = try String(contentsOf: iosDirectory.appendingPathComponent(filename), encoding: .utf8)
             XCTAssertFalse(source.contains("UserDefaults"), filename)
+        }
+    }
+
+    func testContractIntegerParsingUsesNoLossyNSNumberConversions() throws {
+        let iosDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        for filename in ["MealAnalysisDomain.swift", "MealAnalysisClient.swift"] {
+            let source = try String(contentsOf: iosDirectory.appendingPathComponent(filename), encoding: .utf8)
+            XCTAssertFalse(source.contains(".doubleValue"), filename)
+            XCTAssertFalse(source.contains(".int64Value"), filename)
         }
     }
 }
@@ -708,6 +767,22 @@ private func proxyErrorData(
     ]
     mutate(&object)
     return try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+}
+
+private func replacingRawJSONInteger(
+    in data: Data,
+    field: String,
+    existingValue: String,
+    rawValue: String
+) -> Data {
+    let target = Data("\"\(field)\":\(existingValue)".utf8)
+    guard let range = data.range(of: target) else {
+        preconditionFailure("Missing raw JSON field \(field)")
+    }
+
+    var result = data
+    result.replaceSubrange(range, with: Data("\"\(field)\":\(rawValue)".utf8))
+    return result
 }
 
 private func multipartNames(in body: String) -> [String] {

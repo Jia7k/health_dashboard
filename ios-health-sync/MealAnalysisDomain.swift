@@ -114,11 +114,14 @@ struct StrictMealResponseDecoder {
             guard let envelope = object as? [String: Any] else {
                 throw MealAnalysisError.invalidResponse
             }
-            let version = try integerSchemaVersion(from: envelope["schemaVersion"])
+            try preflight(envelope)
+
+            let version = try JSONDecoder()
+                .decode(SchemaVersionEnvelope.self, from: data)
+                .schemaVersion
             guard version == Self.schemaVersion else {
                 throw MealAnalysisError.updateRequired
             }
-            try preflight(envelope)
 
             let dto = try JSONDecoder().decode(EstimateDTO.self, from: data)
             return try validatedEstimate(dto, expectedRequestId: expectedRequestId)
@@ -129,15 +132,8 @@ struct StrictMealResponseDecoder {
         }
     }
 
-    private func integerSchemaVersion(from value: Any?) throws -> Int {
-        guard let number = value as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID(),
-              number.doubleValue.isFinite,
-              number.doubleValue.rounded(.towardZero) == number.doubleValue,
-              let version = Int(exactly: number.int64Value) else {
-            throw MealAnalysisError.invalidResponse
-        }
-        return version
+    private struct SchemaVersionEnvelope: Decodable {
+        let schemaVersion: Int
     }
 
     private func preflight(_ envelope: [String: Any]) throws {

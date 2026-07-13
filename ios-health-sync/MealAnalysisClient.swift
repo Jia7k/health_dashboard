@@ -153,13 +153,22 @@ private struct StrictProxyErrorDecoder {
             guard let envelope = object as? [String: Any] else {
                 throw MealAnalysisError.invalidResponse
             }
-            let version = try integer(from: envelope["schemaVersion"])
+            guard Set(envelope.keys) == Self.envelopeKeys,
+                  let rawError = envelope["error"] as? [String: Any] else {
+                throw MealAnalysisError.invalidResponse
+            }
+            let rawErrorKeys = Set(rawError.keys)
+            guard rawErrorKeys == Self.errorKeys || rawErrorKeys == Self.rateLimitedErrorKeys else {
+                throw MealAnalysisError.invalidResponse
+            }
+
+            let version = try JSONDecoder()
+                .decode(SchemaVersionEnvelope.self, from: data)
+                .schemaVersion
             guard version == Self.schemaVersion else {
                 throw MealAnalysisError.updateRequired
             }
-            guard Set(envelope.keys) == Self.envelopeKeys,
-                  let rawError = envelope["error"] as? [String: Any],
-                  let rawCode = rawError["code"] as? String,
+            guard let rawCode = rawError["code"] as? String,
                   rawError["message"] is String,
                   let code = ProxyErrorCode(rawValue: rawCode),
                   code.status == status else {
@@ -167,11 +176,13 @@ private struct StrictProxyErrorDecoder {
             }
 
             let retryAfterSeconds: Int?
-            switch Set(rawError.keys) {
+            switch rawErrorKeys {
             case Self.errorKeys:
                 retryAfterSeconds = nil
             case Self.rateLimitedErrorKeys where code == .rateLimited:
-                let value = try integer(from: rawError["retryAfterSeconds"])
+                let value = try JSONDecoder()
+                    .decode(RetryAfterEnvelope.self, from: data)
+                    .error.retryAfterSeconds
                 guard (1...3_600).contains(value) else {
                     throw MealAnalysisError.invalidResponse
                 }
@@ -190,15 +201,16 @@ private struct StrictProxyErrorDecoder {
         }
     }
 
-    private func integer(from value: Any?) throws -> Int {
-        guard let number = value as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID(),
-              number.doubleValue.isFinite,
-              number.doubleValue.rounded(.towardZero) == number.doubleValue,
-              let value = Int(exactly: number.int64Value) else {
-            throw MealAnalysisError.invalidResponse
+    private struct SchemaVersionEnvelope: Decodable {
+        let schemaVersion: Int
+    }
+
+    private struct RetryAfterEnvelope: Decodable {
+        struct ProxyError: Decodable {
+            let retryAfterSeconds: Int
         }
-        return value
+
+        let error: ProxyError
     }
 
     private func boundedRetryAfterHeader(_ rawValue: String?) -> Int? {
