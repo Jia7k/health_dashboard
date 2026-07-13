@@ -64,6 +64,10 @@ struct QuestsView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                Text("\(coordinator.snapshot?.progress.totalXP ?? 0) total XP")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(QuestPalette.coral)
+                    .accessibilityIdentifier("quests.totalXP")
             }
             Spacer(minLength: 0)
         }
@@ -319,6 +323,9 @@ private struct QuestEditorSheet: View {
     @State private var categoryError: String?
     @State private var storeError: String?
     @State private var confirmsArchive = false
+    @State private var confirmsDiscard = false
+    private let initialName: String
+    private let initialCategory: String
 
     init(
         state: QuestEditorState,
@@ -328,8 +335,12 @@ private struct QuestEditorSheet: View {
         self.state = state
         self.onSave = onSave
         self.onArchive = onArchive
-        _name = State(initialValue: state.habit?.name ?? "")
-        _category = State(initialValue: state.habit?.category ?? "")
+        let initialName = state.habit?.name ?? ""
+        let initialCategory = state.habit?.category ?? ""
+        self.initialName = initialName
+        self.initialCategory = initialCategory
+        _name = State(initialValue: initialName)
+        _category = State(initialValue: initialCategory)
     }
 
     var body: some View {
@@ -370,18 +381,37 @@ private struct QuestEditorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") { cancel() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save quest") { validateAndSave() }
                 }
             }
+            .interactiveDismissDisabled(isDirty)
             .alert("Archive quest?", isPresented: $confirmsArchive) {
                 Button("Confirm archive", role: .destructive) { archive() }
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("This removes the quest from the active board while preserving its history.")
             }
+            .alert("Discard changes?", isPresented: $confirmsDiscard) {
+                Button("Keep Editing", role: .cancel) {}
+                Button("Discard Changes", role: .destructive) { dismiss() }
+            } message: {
+                Text("Your quest edits will not be saved.")
+            }
+        }
+    }
+
+    private var isDirty: Bool {
+        name != initialName || category != initialCategory
+    }
+
+    private func cancel() {
+        if isDirty {
+            confirmsDiscard = true
+        } else {
+            dismiss()
         }
     }
 

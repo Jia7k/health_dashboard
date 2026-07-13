@@ -21,9 +21,18 @@ final class DashboardSmokeTests: XCTestCase {
         let tabBar = app.tabBars.firstMatch
 
         XCTAssertTrue(tabBar.waitForExistence(timeout: 5))
-        XCTAssertEqual(tabBar.buttons.count, 5)
-        for label in ["Today", "Quests", "Meal", "Sleep", "More"] {
-            XCTAssertTrue(tabBar.buttons[label].exists, "Missing tab label: \(label)")
+        assertFiveStableTabLabels(in: tabBar)
+    }
+
+    func testFiveStableTabLabelsRemainVisibleAfterSwitchingTabs() {
+        let app = launchFixtureDashboard()
+        let tabBar = app.tabBars.firstMatch
+
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 5))
+        for label in ["Quests", "Sleep", "More"] {
+            tabBar.buttons[label].tap()
+            XCTAssertTrue(app.navigationBars[label].waitForExistence(timeout: 5))
+            assertFiveStableTabLabels(in: tabBar)
         }
     }
 
@@ -140,14 +149,38 @@ final class DashboardSmokeTests: XCTestCase {
 
     func testQuestCompletionCanBeReversed() {
         let app = launchFixtureDashboard()
+        let refresh = app.buttons["today.refresh"]
+        XCTAssertTrue(refresh.waitForExistence(timeout: 5))
+        let initialRefreshValue = refresh.value as? String
+
+        app.tabBars.buttons["Quests"].tap()
+        app.buttons["quests.add"].tap()
+        app.textFields["quest.editor.name"].tap()
+        app.textFields["quest.editor.name"].typeText("Evening reset")
+        app.textFields["quest.editor.category"].tap()
+        app.textFields["quest.editor.category"].typeText("Recovery")
+        app.buttons["Save quest"].tap()
+        XCTAssertTrue(app.staticTexts["Evening reset"].waitForExistence(timeout: 3))
+
+        app.tabBars.buttons["Today"].tap()
+        expectation(
+            for: NSPredicate(format: "value != %@", initialRefreshValue ?? ""),
+            evaluatedWith: refresh
+        )
+        waitForExpectations(timeout: 5)
         app.tabBars.buttons["Quests"].tap()
 
         let complete = app.buttons["Complete Morning walk"]
+        let totalXP = app.staticTexts["quests.totalXP"]
         XCTAssertTrue(complete.waitForExistence(timeout: 5))
+        waitForLabel("0 total XP", on: totalXP)
         complete.tap()
         XCTAssertTrue(app.buttons["Uncomplete Morning walk"].waitForExistence(timeout: 3))
+        waitForLabel("25 total XP", on: totalXP)
+        XCTAssertTrue(app.staticTexts["1 day streak"].exists)
         app.buttons["Uncomplete Morning walk"].tap()
 
+        waitForLabel("0 total XP", on: totalXP)
         XCTAssertTrue(app.staticTexts["0 day streak"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["Complete Morning walk"].exists)
     }
@@ -186,6 +219,36 @@ final class DashboardSmokeTests: XCTestCase {
         app.buttons["Confirm archive"].tap()
         XCTAssertFalse(app.staticTexts["Evening mobility"].waitForExistence(timeout: 1))
         XCTAssertTrue(app.staticTexts["1 archived quest"].exists)
+    }
+
+    func testDirtyQuestEditorConfirmsCancelAndPreservesStoredQuest() {
+        let app = launchFixtureDashboard()
+        app.tabBars.buttons["Quests"].tap()
+        app.buttons["Edit Morning walk"].tap()
+
+        let name = app.textFields["quest.editor.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 3))
+        name.tap()
+        name.clearAndEnterText("Changed morning walk")
+        app.buttons["Cancel"].tap()
+
+        XCTAssertTrue(app.alerts["Discard changes?"].waitForExistence(timeout: 3))
+        app.buttons["Keep Editing"].tap()
+        XCTAssertTrue(app.navigationBars["Edit quest"].exists)
+        XCTAssertEqual(name.value as? String, "Changed morning walk")
+
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["Discard Changes"].waitForExistence(timeout: 3))
+        app.buttons["Discard Changes"].tap()
+
+        XCTAssertTrue(app.navigationBars["Quests"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Morning walk"].exists)
+        XCTAssertFalse(app.staticTexts["Changed morning walk"].exists)
+
+        app.buttons["Edit Morning walk"].tap()
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.navigationBars["Quests"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.alerts["Discard changes?"].exists)
     }
 
     func testSleepShowsRequiredMeasurementsAndNeutralLanguage() {
@@ -247,9 +310,9 @@ final class DashboardSmokeTests: XCTestCase {
     }
 
     func testCaptureTask8VisualQA() throws {
-        try captureTask8Screenshots(suffix: "standard", extraArguments: [])
+        try captureTask8Screenshots(suffix: "standard-fix", extraArguments: [])
         try captureTask8Screenshots(
-            suffix: "ax3",
+            suffix: "ax3-fix",
             extraArguments: [
                 "-UIPreferredContentSizeCategoryName",
                 "UICTContentSizeCategoryAccessibilityXXXL"
@@ -278,6 +341,21 @@ final class DashboardSmokeTests: XCTestCase {
         let metric = app.otherElements[identifier]
         XCTAssertTrue(metric.waitForExistence(timeout: 5), "Missing metric: \(identifier)")
         return metric.value as? String
+    }
+
+    private func assertFiveStableTabLabels(in tabBar: XCUIElement) {
+        XCTAssertEqual(tabBar.buttons.count, 5)
+        for label in ["Today", "Quests", "Meal", "Sleep", "More"] {
+            XCTAssertTrue(tabBar.buttons[label].exists, "Missing tab label: \(label)")
+        }
+    }
+
+    private func waitForLabel(_ label: String, on element: XCUIElement) {
+        expectation(
+            for: NSPredicate(format: "label == %@", label),
+            evaluatedWith: element
+        )
+        waitForExpectations(timeout: 5)
     }
 
     private func captureTask8Screenshots(suffix: String, extraArguments: [String]) throws {
