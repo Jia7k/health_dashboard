@@ -165,6 +165,11 @@ enum NutritionAggregator {
             }
 
             if let matching {
+                let expectedNutrients = DietarySampleReference.expectedNutrients(for: meal)
+                if health.currentOwnedRevisions[meal.id] != meal.revision
+                    || !expectedNutrients.isSubset(of: matching.observedNutrients) {
+                    hasPendingRevision = true
+                }
                 add(mergedValues(for: meal, contribution: matching), to: &values)
             } else {
                 add(meal.nutrition, to: &values)

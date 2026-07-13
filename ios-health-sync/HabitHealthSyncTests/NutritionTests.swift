@@ -362,7 +362,26 @@ final class NutritionTests: XCTestCase {
         XCTAssertEqual(result.values.caloriesUpper, 700)
         XCTAssertEqual(result.values.proteinGrams, 35)
         XCTAssertEqual(result.values.carbohydrateGrams, 50)
-        XCTAssertEqual(result.provenance, .healthKit)
+        XCTAssertEqual(result.provenance, .healthKitPlusPending)
+    }
+
+    func testDailyAggregateMarksEnergyAnchoredIncompleteOwnedNutrientsPending() throws {
+        var meal = Meal.fixture(status: .confirmed, revision: 2, best: 500, lower: 450, upper: 600)
+        meal.nutrition.proteinGrams = 30
+        meal.nutrition.carbohydrateGrams = 50
+        let health = try DietarySnapshotAggregator.snapshot(from: [
+            .fixture(value: 500, mealID: meal.id, revision: 2),
+            .fixture(type: .protein, value: 30, mealID: meal.id, revision: 2),
+            .foreign(type: .energy, value: 100)
+        ])
+
+        let result = NutritionAggregator.daily(meals: [meal], health: health, goal: nil)
+
+        XCTAssertEqual(health.currentOwnedRevisions[meal.id], meal.revision)
+        XCTAssertEqual(result.values.caloriesBest, 600)
+        XCTAssertEqual(result.values.proteinGrams, 30)
+        XCTAssertEqual(result.values.carbohydrateGrams, 50)
+        XCTAssertEqual(result.provenance, .healthKitPlusPending)
     }
 
     func testDailyAggregateSubtractsPendingTombstoneOwnedSamplesButKeepsForeignSamples() throws {
