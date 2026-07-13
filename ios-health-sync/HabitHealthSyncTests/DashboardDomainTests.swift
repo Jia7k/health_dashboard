@@ -453,6 +453,29 @@ final class DashboardDomainTests: XCTestCase {
         XCTAssertEqual(MissionState.unavailable.accessibilityValue, "No data")
     }
 
+    func testMetricAccessibilityValuesIncludeUnitsAndKeepUnavailableExact() {
+        XCTAssertEqual(DashboardMetricAccessibility.sleep(score: 95), "95, score out of 100")
+        XCTAssertEqual(DashboardMetricAccessibility.steps(count: 9_980), "9,980 steps today")
+        XCTAssertEqual(DashboardMetricAccessibility.move(minutes: 24), "24 minutes")
+        XCTAssertEqual(DashboardMetricAccessibility.sleep(score: nil), "No data")
+        XCTAssertEqual(DashboardMetricAccessibility.steps(count: nil), "No data")
+        XCTAssertEqual(DashboardMetricAccessibility.move(minutes: nil), "No data")
+    }
+
+    func testFreshRefreshAccessibilityValueChangesAtMillisecondPrecision() {
+        let first = DashboardFreshness
+            .fresh(Date(timeIntervalSince1970: 100))
+            .refreshAccessibilityValue
+        let second = DashboardFreshness
+            .fresh(Date(timeIntervalSince1970: 100.125))
+            .refreshAccessibilityValue
+
+        XCTAssertTrue(first.hasPrefix("Last refreshed"))
+        XCTAssertTrue(first.contains("100000"))
+        XCTAssertTrue(second.contains("100125"))
+        XCTAssertNotEqual(first, second)
+    }
+
     func testPersonalDefaultsAreExplicitAndLocal() {
         XCTAssertEqual(AppProfile.default.birthYear, 2003)
         XCTAssertEqual(AppProfile.default.scheduleType, .regularDaytime)
@@ -1335,7 +1358,7 @@ final class DashboardDomainTests: XCTestCase {
         XCTAssertNil(object["entries"])
 
         var unsupported = object
-        unsupported["schemaVersion"] = 2
+        unsupported["schemaVersion"] = 3
         try JSONSerialization.data(withJSONObject: unsupported).write(to: url, options: .atomic)
         let unsupportedRecord = await cache.load()
         XCTAssertNil(unsupportedRecord)
@@ -1343,6 +1366,48 @@ final class DashboardDomainTests: XCTestCase {
         try Data("not-json".utf8).write(to: url, options: .atomic)
         let malformedRecord = await cache.load()
         XCTAssertNil(malformedRecord)
+    }
+
+    func testPersistentDashboardCacheRejectsAmbiguousVersionOneAndRoundTripsCurrentProvenance() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("dashboard-cache.json")
+        let cache = FileDashboardCache(url: url)
+        let observedZero = health(date: "2026-07-13", steps: 0, exerciseMinutes: 0)
+        let record = DashboardCacheRecord(
+            snapshot: DashboardComposer.compose(
+                selectedDate: observedZero.date,
+                health: [observedZero],
+                profile: .default,
+                habits: [],
+                entries: []
+            ),
+            lastSuccessfulAt: Date(timeIntervalSince1970: 123)
+        )
+
+        try await cache.save(record)
+        let currentRecord = await cache.load()
+        XCTAssertEqual(currentRecord, record)
+        XCTAssertTrue(try XCTUnwrap(record.snapshot.health).stepsObserved)
+        XCTAssertTrue(try XCTUnwrap(record.snapshot.health).exerciseMinutesObserved)
+        XCTAssertFalse(try XCTUnwrap(record.snapshot.health).activeEnergyObserved)
+
+        var versionOne = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        )
+        XCTAssertEqual(versionOne["schemaVersion"] as? Int, 2)
+        versionOne["schemaVersion"] = 1
+        var snapshot = try XCTUnwrap(versionOne["snapshot"] as? [String: Any])
+        snapshot.removeValue(forKey: "healthStepsObserved")
+        snapshot.removeValue(forKey: "healthExerciseMinutesObserved")
+        snapshot.removeValue(forKey: "healthActiveEnergyObserved")
+        versionOne["snapshot"] = snapshot
+        try JSONSerialization.data(withJSONObject: versionOne).write(to: url, options: .atomic)
+
+        let ambiguousRecord = await cache.load()
+        XCTAssertNil(ambiguousRecord)
     }
 
     func testPersistentDashboardCachePreservesMissingActivityProvenance() async throws {

@@ -30,6 +30,7 @@ struct TodayView: View {
                             .frame(width: 44, height: 44)
                     }
                     .accessibilityLabel("Refresh dashboard")
+                    .accessibilityValue(coordinator.freshness.refreshAccessibilityValue)
                     .accessibilityIdentifier("today.refresh")
                 }
             }
@@ -156,6 +157,7 @@ struct TodayView: View {
                 value: sleepScore,
                 detail: "score / 100",
                 color: .cyan,
+                accessibilityValue: DashboardMetricAccessibility.sleep(score: sleepScoreValue),
                 valueIdentifier: "today.metric.sleep.value"
             )
 
@@ -167,6 +169,7 @@ struct TodayView: View {
                 value: steps,
                 detail: "today",
                 color: .mint,
+                accessibilityValue: DashboardMetricAccessibility.steps(count: stepsCount),
                 valueIdentifier: "today.metric.steps.value"
             )
 
@@ -178,6 +181,7 @@ struct TodayView: View {
                 value: exercise,
                 detail: "minutes",
                 color: DashboardPalette.coral,
+                accessibilityValue: DashboardMetricAccessibility.move(minutes: exerciseMinutes),
                 valueIdentifier: "today.metric.move.value"
             )
         }
@@ -348,7 +352,11 @@ struct TodayView: View {
     }
 
     private var sleepScore: String {
-        coordinator.snapshot?.sleep.score.map(String.init) ?? "No data"
+        sleepScoreValue.map(String.init) ?? "No data"
+    }
+
+    private var sleepScoreValue: Int? {
+        coordinator.snapshot?.sleep.score
     }
 
     private var steps: String {
@@ -409,6 +417,7 @@ private struct MetricColumn: View {
     let value: String
     let detail: String
     let color: Color
+    let accessibilityValue: String
     let valueIdentifier: String
 
     var body: some View {
@@ -434,8 +443,25 @@ private struct MetricColumn: View {
         .padding(.horizontal, 12)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
-        .accessibilityValue(value)
+        .accessibilityValue(accessibilityValue)
         .accessibilityIdentifier(valueIdentifier)
+    }
+}
+
+enum DashboardMetricAccessibility {
+    static func sleep(score: Int?) -> String {
+        guard let score else { return "No data" }
+        return "\(score), score out of 100"
+    }
+
+    static func steps(count: Int?) -> String {
+        guard let count else { return "No data" }
+        return count == 1 ? "1 step today" : "\(count.formatted()) steps today"
+    }
+
+    static func move(minutes: Int?) -> String {
+        guard let minutes else { return "No data" }
+        return minutes == 1 ? "1 minute" : "\(minutes) minutes"
     }
 }
 

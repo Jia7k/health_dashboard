@@ -45,16 +45,37 @@ final class DashboardSmokeTests: XCTestCase {
 
     func testTodayExposesAccessibleRefreshCommand() {
         let app = launchFixtureDashboard()
+        let refresh = app.buttons["today.refresh"]
 
-        XCTAssertTrue(app.buttons["today.refresh"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.buttons["today.refresh"].label, "Refresh dashboard")
+        XCTAssertTrue(refresh.waitForExistence(timeout: 5))
+        XCTAssertEqual(refresh.label, "Refresh dashboard")
+        expectation(
+            for: NSPredicate(format: "value BEGINSWITH 'Last refreshed'"),
+            evaluatedWith: refresh
+        )
+        waitForExpectations(timeout: 5)
+        let automaticRefreshValue = try? XCTUnwrap(refresh.value as? String)
+
+        refresh.tap()
+        expectation(
+            for: NSPredicate(
+                format: "value BEGINSWITH 'Last refreshed' AND value != %@",
+                automaticRefreshValue ?? ""
+            ),
+            evaluatedWith: refresh
+        )
+        waitForExpectations(timeout: 5)
     }
 
     func testFixtureRefreshPublishesKnownFreshValuesWithoutStaleCache() {
         let app = launchFixtureDashboard()
 
-        refreshFixtureDashboard(app, expectedSteps: "9,980")
-        XCTAssertEqual(metricValue(app, identifier: "today.metric.move.value"), "24")
+        refreshFixtureDashboard(app, expectedSteps: "9,980 steps today")
+        XCTAssertEqual(metricValue(app, identifier: "today.metric.move.value"), "24 minutes")
+        XCTAssertTrue(
+            metricValue(app, identifier: "today.metric.sleep.value")?
+                .hasSuffix(", score out of 100") == true
+        )
     }
 
     func testMissingActivityFixtureShowsNoDataForMetricsAndMissions() {

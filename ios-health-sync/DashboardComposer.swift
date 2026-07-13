@@ -75,6 +75,21 @@ enum DashboardFreshness: Equatable, Sendable {
     case cached
     case fresh(Date)
     case failed(lastSuccessfulAt: Date?)
+
+    var refreshAccessibilityValue: String {
+        switch self {
+        case .loading:
+            return "Refresh in progress"
+        case .cached:
+            return "Showing saved dashboard"
+        case .fresh(let date):
+            let milliseconds = Int64((date.timeIntervalSince1970 * 1_000).rounded())
+            return "Last refreshed \(date.formatted(date: .abbreviated, time: .standard)). "
+                + "Precise timestamp \(milliseconds) milliseconds since 1970"
+        case .failed:
+            return "Refresh failed"
+        }
+    }
 }
 
 enum DashboardComposer {
@@ -152,7 +167,7 @@ actor FileDashboardCache: DashboardCaching {
         let lastSuccessfulAt: Date
     }
 
-    static let schemaVersion = 1
+    static let schemaVersion = 2
 
     let url: URL
     private var latestGeneration: UInt64 = 0
