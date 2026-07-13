@@ -26,6 +26,10 @@ The final live-path review continued from clean `18d5f74`, scoped only to the nu
 
 - `0bdced1633ca64370f2f35f3efcd69e0493bc9b2 fix: preserve nutrition day query intervals`
 
+The DST-midnight follow-up continued from clean `3c73db8`, scoped only to constructing that explicit day interval. Its production/test fix is:
+
+- `28fdb17f92a32f56734f0bf1526af9ceb34a817a fix: handle nutrition days without local midnight`
+
 ## Original Task 5 RED Evidence
 
 The original Step 2 result bundle is not recoverable. Base `2b95df6` is recoverable and has the expected pre-Task 5 state: `RootTabView` intercepted Meal with `Meal entry unavailable`, while the Meal tab itself rendered `Color.clear`. The planned manual-entry flow therefore could not reach `Manual Entry` or update Fuel.
@@ -87,6 +91,27 @@ The reviewer accepted every prior fix but found that `NutritionHealthProviding` 
 
 No existing test or assertion was weakened.
 
+## DST-Midnight RED
+
+Independent reproduction against Foundation before the production edit confirmed that `America/Santiago` has no local midnight on `2026-09-06`, but still has a valid calendar day:
+
+```text
+midnight-parse: nil
+start: 2026-09-06 01:00:00 -03:00
+end: 2026-09-07 00:00:00 -03:00
+duration: 82800
+```
+
+The probe used an explicitly configured Gregorian calendar and a local-noon anchor, then called `calendar.dateInterval(of: .day, for: anchor)`. This established that the prior strict `yyyy-MM-dd` midnight parse was rejecting a valid day rather than detecting malformed input.
+
+`testCoordinatorPassesSantiagoDayIntervalWhenLocalMidnightDoesNotExist` was then added before the production change and run with:
+
+```sh
+xcodebuild test -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncTask5SantiagoRED -only-testing:HabitHealthSyncTests/NutritionTests/testCoordinatorPassesSantiagoDayIntervalWhenLocalMidnightDoesNotExist
+```
+
+The command exited 65. `/private/tmp/HabitHealthSyncTask5SantiagoRED/Logs/Test/Test-HabitHealthSync-2026.07.14_01-30-39-+0800.xcresult` reports 0 passed and 1 failed with `XCTAssertNil failed: "Nutrition data cannot be loaded for invalid date 2026-09-06."`; the interval-recording provider received no query. No existing test or assertion was weakened.
+
 ## Review Resolution
 
 ### Structured Health Snapshot
@@ -129,7 +154,8 @@ The app launch dependencies still construct and retain one shared `MealHealthKit
 ### Dietary Day Query Contract
 
 - `NutritionHealthProviding.dietarySnapshot(in:)` now receives a complete `DateInterval`; no provider may reinterpret an absolute date into a local day.
-- `AppCoordinator` captures canonical meal date and `TimeZone` once, configures a Gregorian calendar explicitly, parses the canonical `yyyy-MM-dd`, and advances one local calendar day for the interval end. This preserves 23-hour and 25-hour DST days.
+- `AppCoordinator` captures canonical meal date and `TimeZone` once, accepts only exact ASCII `yyyy-MM-dd` components, and creates a verified local-noon anchor in an explicitly configured Gregorian calendar. Exact component and formatted round trips reject malformed or impossible dates without depending on midnight existing.
+- `calendar.dateInterval(of: .day, for:)` supplies the provider interval unchanged. The coordinator neither parses local midnight nor synthesizes the end, preserving 23/25-hour DST days and valid days such as Santiago `2026-09-06`, whose first instant is 01:00.
 - The captured interval travels with the existing generation-guarded read, while the contextual snapshot cache key remains canonical meal date plus `TimeZone`.
 - `HealthKitClient` builds each dietary `HKQuery` predicate directly from the supplied `interval.start` and `interval.end`. Dietary reads no longer call the client's launch-time `dayPredicate(for:)`.
 - `FixtureNutritionHealthProvider` and every test fake use the same explicit interval contract. Meal-owned query, write, and delete APIs are unchanged.
@@ -298,6 +324,43 @@ xcodebuild -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme Hab
 
 Both exited 0 without diagnostics. `build-for-testing` compiled the unchanged UI target; the parent-provided 3/3 runtime selector evidence at `18d5f74` remains applicable, so no unrelated UI selector was rerun. Final `git diff --check` passed.
 
+## DST-Midnight GREEN Evidence
+
+The new Santiago regression passed alone after the local-noon/day-interval change: 1 passed, 0 failed, 0 skipped in `/private/tmp/HabitHealthSyncTask5SantiagoGREEN/Logs/Test/Test-HabitHealthSync-2026.07.14_01-32-29-+0800.xcresult`.
+
+The bounded interval/context matrix used `/private/tmp/HabitHealthSyncTask5SantiagoFocused` and included:
+
+```sh
+xcodebuild test -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncTask5SantiagoFocused -only-testing:HabitHealthSyncTests/NutritionTests/testCoordinatorPassesSantiagoDayIntervalWhenLocalMidnightDoesNotExist -only-testing:HabitHealthSyncTests/NutritionTests/testCoordinatorRejectsImpossibleAndNoncanonicalNutritionDates -only-testing:HabitHealthSyncTests/NutritionTests/testCoordinatorPassesCapturedLocalDayIntervalAcrossTimeZones -only-testing:HabitHealthSyncTests/NutritionTests/testDietarySnapshotDoesNotCrossSelectedLocalDayWhenReplacementReadFails -only-testing:HabitHealthSyncTests/NutritionTests/testDietarySnapshotRequiresMatchingLocalTimeZoneContext
+```
+
+- Santiago's 82,800-second `01:00 -> 00:00` provider interval.
+- The existing New York 23-hour and Tokyo 24-hour interval contract.
+- Cross-selected-day failed-read fallback.
+- Same-date changed-time-zone cache isolation.
+- Impossible `2026-09-31` and noncanonical `2026-9-06` rejection before provider access.
+
+Result: 5 passed, 0 failed, 0 skipped in `/private/tmp/HabitHealthSyncTask5SantiagoFocused/Logs/Test/Test-HabitHealthSync-2026.07.14_01-33-50-+0800.xcresult`.
+
+Broader suites:
+
+```sh
+xcodebuild test -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncTask5SantiagoNutrition -only-testing:HabitHealthSyncTests/NutritionTests
+xcodebuild test -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncTask5SantiagoFullUnits -only-testing:HabitHealthSyncTests
+```
+
+- Nutrition: 72 passed, 0 failed, 0 skipped in `/private/tmp/HabitHealthSyncTask5SantiagoNutrition/Logs/Test/Test-HabitHealthSync-2026.07.14_01-34-36-+0800.xcresult`.
+- Full unit target: 149 passed, 0 failed, 0 skipped in `/private/tmp/HabitHealthSyncTask5SantiagoFullUnits/Logs/Test/Test-HabitHealthSync-2026.07.14_01-35-16-+0800.xcresult`.
+
+Compile gates:
+
+```sh
+xcodebuild -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncTask5SantiagoBuild build-for-testing
+xcodebuild -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath /private/tmp/HabitHealthSyncTask5SantiagoBuild build CODE_SIGNING_ALLOWED=NO SWIFT_STRICT_CONCURRENCY=complete
+```
+
+Both exited 0 with no diagnostics. `build-for-testing` compiled the unchanged UI target; no unrelated runtime UI test was rerun, as requested. Production/test `git diff --check` passed before commit.
+
 ## Visual Review
 
 Inspected at original resolution:
@@ -341,7 +404,8 @@ The standard and Accessibility XXXL captures have no internal control or text co
 - Best-first replacement is synchronous under the concrete iOS insertion behavior; high manual bounds, UUID stability, one-step revision advance, More without dashboard data, and five tabs are directly covered.
 - Focus-only range fields remain virtual across blur, while rapid sequential number-pad callbacks are stripped for the active edit session and explicit values remain durable.
 - Cached dietary Health data is query-context keyed and cannot cross a selected local day or local time-zone change, including after a replacement read failure.
-- The exact captured local-day interval now reaches the live HealthKit predicate without launch-time calendar reinterpretation; the DST regression proves a 23-hour New York day and a 24-hour Tokyo day for the same canonical date.
+- The exact captured local-day interval now reaches the live HealthKit predicate without launch-time calendar reinterpretation; regressions prove a 23-hour New York day, a 24-hour Tokyo day for the same canonical date, and Santiago's valid 82,800-second day beginning at 01:00 when local midnight does not exist.
+- Strict canonical component and noon-anchor round trips preserve invalid-date rejection, and the provider is not called for impossible or noncanonical dates.
 - Aggregate and per-item calorie ranges are nonnegative and ordered at the persistence boundary without imposing a low manual Upper cap.
 - Task 6's calorie-goal entry control and Task 7's Plan 1 full gate remain outside Task 5 as adjudicated.
 - Saturating integer arithmetic covers local totals, foreign totals, owned subtraction/re-addition, and uncertainty offsets without trapping.
