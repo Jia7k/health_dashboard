@@ -1,77 +1,128 @@
 # Native iOS Plan 2 Task 5 Report
 
-## Scope And Takeover
+## Scope And Takeovers
 
-Finished Native iOS Plan 2 Task 5 on `codex/native-ios-health-app` from base `2b95df6e0bd2070b7cf14e88e8469447e5d89a2`.
+Task 5 originally started from `2b95df6e0bd2070b7cf14e88e8469447e5d89a2` and shipped as:
 
-This was a takeover of the existing uncommitted Task 5 implementation after the previous worker's long simulator process stalled. All inherited Task 5 edits were audited and preserved. No unrelated files, signing settings, entitlements, xcuserdata, server code, repository data, or prior commits were reverted.
+- `f2ec162e1e1bb03b1a3ab99c278e30776aadb62d feat: add offline meal tracking`
+- `ad552e5 docs: report native iOS plan 2 task 5`
 
-The parent had already rerun these three flows individually against the later code and reported exit code 0:
+The first implementation was itself a takeover after a simulator run stalled. The independent-review fix was then taken over from clean `ad552e5`, preserving the existing implementation and all unrelated signing, xcuserdata, server/data, and prior-commit state.
 
-- `testBestCaloriesPopulateUntouchedRangeDefaultsAndValidationIsInline`
-- `testEditCreatesNewRevisionAndDeleteRemovesFuelImmediately`
-- `testHealthKitFailureRemainsVisibleAndRetryDoesNotDuplicateMeal`
+Independent-review production and test fix:
 
-All three were rerun after relevant takeover fixes rather than treated as the only GREEN evidence.
+- `d7c8573 fix: address offline meal review findings`
 
-## Original RED Evidence
+## Original Task 5 RED Evidence
 
-The original Step 2 result bundle is not recoverable from the current artifacts. The base source at `2b95df6` is recoverable and shows the expected pre-Task 5 failure state: `RootTabView` intercepted the Meal tab with `Meal entry unavailable`, and the Meal tab content was `Color.clear`. The planned manual-entry UI flow therefore could not reach `Manual Entry` or update Fuel.
+The original Step 2 result bundle is not recoverable. Base `2b95df6` is recoverable and has the expected pre-Task 5 state: `RootTabView` intercepted Meal with `Meal entry unavailable`, while the Meal tab itself rendered `Color.clear`. The planned manual-entry flow therefore could not reach `Manual Entry` or update Fuel.
 
-Later exported failures are retained at `/private/tmp/task5-ui-failures-2`:
+Later exported failures remain at `/private/tmp/task5-ui-failures-2`:
 
-- `B7BC2C9B-68C9-4A7F-8097-4FAEB5B06A88.txt` failed to find `Edit Lunch` while the exported hierarchy still showed the `Manual Entry` editor.
-- `D3D2BE22-EA95-4067-B7A8-EE2B4474718F.txt` failed to find `Retry Health sync Retry lunch` while the exported hierarchy still showed the `Manual Entry` editor.
+- `B7BC2C9B-68C9-4A7F-8097-4FAEB5B06A88.txt` could not find `Edit Lunch` while the hierarchy still showed the Manual Entry editor.
+- `D3D2BE22-EA95-4067-B7A8-EE2B4474718F.txt` could not find `Retry Health sync Retry lunch` while the hierarchy still showed the Manual Entry editor.
 
-Those artifacts predate later edits and are recorded as takeover history, not as failures of the final code.
+Those files predate later Task 5 edits and are retained as historical RED evidence, not as failures of `ad552e5` or the review fix.
 
-## Takeover RED To GREEN
+## Independent Review RED
 
-Concrete defects were reproduced before their fixes with existing or strengthened tests:
+The independent reviewer returned `CHANGES REQUIRED` for stale owned revisions, tombstone retry/relaunch, read ordering, partial nutrients, refresh coupling, best-first entry, range bounds, and More without a dashboard snapshot.
 
-- Manual save briefly collapsed an edited `550-780` range to `650-650` after the Health snapshot arrived. The UI test failed on the exact range label before aggregation preserved local uncertainty for the represented owned revision.
-- A local revision 2 with an older owned Health revision 1 was added in full to aggregate Health totals. The new unit test expected 600 kcal and observed 1,300 before stale owned revisions were treated as pending without being double-counted.
-- The invalid editor confirmation remained enabled and inline errors were not shown when editing began. The strengthened UI test failed before `canSave` disabled confirmation and focus revealed validation.
-- A delete against a cached Health snapshot still showed the deleted meal's 500 kcal locally. The strengthened coordinator test failed before a pending tombstone forced an immediate active-local fallback.
-- The post-delete reconciliation path republished a stale Health snapshot before awaiting the fresh snapshot. A deterministic suspended-snapshot test failed before the premature reload was removed.
+Tests were added or strengthened before each production layer:
 
-No test was weakened to obtain GREEN.
+- Snapshot/aggregation compile RED: focused `NutritionTests` exited 65 because `DietaryHealthSnapshot.ownedContributions` and `NutritionAggregator.daily(...pendingTombstoneIDs:)` did not exist.
+- Coordinator compile RED: focused coordinator selectors exited 65 because `refreshNutrition()` and `pendingMealDeletions` did not exist.
+- Deterministic tests suspend dietary reads while ignoring cancellation, resume reads out of order, suspend reconciliation queries, inject query/delete failures, and verify dashboard completion independently.
+- Editor and deletion UI expectations were changed before presentation/fixture production changes: exact best-lower-upper order, a 12,000 upper bound, UUID/revision preservation, explicit failed-deletion Retry, and local Meal sync without a dashboard snapshot.
+- Final fixture self-review found that a generic first-delete failure could be consumed by edit cleanup. `testFixtureNutritionProviderFailsOnlyTheConfiguredDeleteCall` first exited 65 on the missing `.failDeleteCall(2)` mode, then passed after the fixture was made call-selective.
 
-## Implementation
+No existing test was weakened.
 
-- Built offline manual add, edit, delete, and Health retry UI with stable meal and item UUIDs, numeric keyboards, lower/upper defaults tied to best until edited, inline validation, and invalid confirmation disabled.
-- Added Fuel best calories, combined range, optional goal text, macro totals, provenance, and visible pending or failed sync state.
-- Added meal history grouped by local day with wrapping names, stable numeric presentation, revision status, edit, retry, and tombstone delete actions.
-- Constructed one shared `MealHealthKitReconciler` in launch dependencies and retained it through the coordinator.
-- Kept fixture launches isolated from real HealthKit with an in-memory meal store, `FixtureHealthRepository`, and `FixtureNutritionHealthProvider`.
-- Saved and reloaded local meals synchronously before launching asynchronous reconciliation. Tombstones are likewise persisted and removed from Fuel before Health deletion begins.
-- Aggregated readable Health totals without adding exact or stale app-owned revisions twice. Exact current owned revisions contribute only their local lower/upper uncertainty deltas; UUIDs absent from Health contribute their full local current values.
-- Prevented a pending deleted meal from remaining visible through a cached aggregate Health snapshot, and publish the post-reconciliation aggregate only after a fresh dietary snapshot returns.
-- Preserved five concrete tabs: Today, Quests, Meal, Sleep, and More.
+## Review Resolution
 
-## GREEN Evidence
+### Structured Health Snapshot
 
-All commands used the existing derived data directory `/private/tmp/HabitHealthSyncPlan2Task5Debug`.
+`DietaryHealthSnapshot` still exposes raw totals over every readable dietary sample and keeps `currentOwnedRevisions` energy-anchored, preserving the Task 3 contract. It now also carries one structured `DietaryOwnedContribution` per app meal/revision, including values and the exact observed nutrient set.
 
-Focused nutrition unit suite:
+`DietarySnapshotAggregator` groups valid app metadata without excluding samples from raw totals. Macro-only owned samples are represented even when energy is unreadable; they do not become energy anchors.
+
+### Presentation Aggregation
+
+`NutritionAggregator.daily` starts from raw Health totals and identifies contributions belonging to relevant active local meals or pending tombstones. It subtracts all readable contributions for those IDs before adding presentation values:
+
+- A matching local revision uses Health values only for observed nutrients.
+- Unreadable nutrients are filled from the local revision.
+- Observed energy keeps the local lower/upper uncertainty offsets.
+- Stale, mismatched, or absent owned revisions are replaced immediately with the complete latest local revision and marked Health plus pending.
+- Every stale and current contribution for the same meal is removed, so revision 1 plus revision 2 cannot double-count.
+- Unrelated and foreign readable Health samples remain in Fuel.
+- Pending tombstone IDs remove only their app-owned contributions; the rest of the Health snapshot remains visible.
+
+### Coordinator Ordering And Retry
+
+The app launch dependencies still construct and retain one shared `MealHealthKitReconciler`. `AppCoordinator` adds only lifecycle ownership around that reconciler:
+
+- Local save/edit/delete commits and reloads synchronously before reconciliation.
+- Dietary reads use a monotonically increasing generation. A read invalidated by create/edit/delete, cancellation, or a newer read cannot commit later.
+- A successful tombstone remains locally suppressed until the generation-current post-delete read commits.
+- Persisted reconciliation success or failure reloads before a new dietary read begins, so failed rows and Retry are immediate even when that read suspends.
+- Dashboard refresh completion no longer awaits the dietary read.
+- Refresh, foreground, and relaunch enqueue all `pendingHealthKitMeals`, including active revisions and tombstones.
+- The coordinator keeps at most one reconciliation task per meal ID; repeated refreshes do not create duplicate queues.
+- Failed tombstones are visible in Meal history with `Retry deletion`. Active confirmed-but-pending and failed revisions both expose Retry.
+
+### Editor And More
+
+- Untouched lower/upper fields still display Best virtually.
+- On first focus of an untouched range field, the virtual value becomes empty so typing replaces instead of appending.
+- Explicit lower/upper values survive later Best edits.
+- Best remains `1...10,000`; manual lower/upper values accept domain-valid nonnegative integers beyond 10,000. Unparsable and negative values show `Lower and upper calories must be whole numbers of 0 or more`.
+- The boundary flow verifies Best 10,000 and Upper 12,000.
+- Edit coverage verifies stable meal/item UUIDs, explicit range preservation, and exactly one revision increment.
+- More renders local Meal sync independently of `DashboardSnapshot`, and includes pending deletion failures/pending cleanup in its summary.
+- All five tabs remain concrete and stable: Today, Quests, Meal, Sleep, and More.
+
+## Review GREEN Evidence
+
+All commands reused `/private/tmp/HabitHealthSyncPlan2Task5Debug`.
+
+Focused Nutrition tests:
 
 ```sh
-xcodebuild test -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,OS=latest,name=iPhone 17 Pro' -derivedDataPath /private/tmp/HabitHealthSyncPlan2Task5Debug -only-testing:HabitHealthSyncTests/NutritionTests
+xcodebuild -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncPlan2Task5Debug test -only-testing:HabitHealthSyncTests/NutritionTests
 ```
 
-Result bundle: `/private/tmp/HabitHealthSyncPlan2Task5Debug/Logs/Test/Test-HabitHealthSync-2026.07.13_21-29-54-+0800.xcresult`
+Result bundle: `/private/tmp/HabitHealthSyncPlan2Task5Debug/Logs/Test/Test-HabitHealthSync-2026.07.13_22-41-36-+0800.xcresult`
 
-Result: 42 passed, 0 failed, 0 skipped.
+Result: 54 passed, 0 failed, 0 skipped.
 
-Full unit target:
+Affected Dashboard domain/coordinator tests:
 
 ```sh
-xcodebuild test -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,OS=latest,name=iPhone 17 Pro' -derivedDataPath /private/tmp/HabitHealthSyncPlan2Task5Debug -only-testing:HabitHealthSyncTests
+xcodebuild -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncPlan2Task5Debug test -only-testing:HabitHealthSyncTests/DashboardDomainTests
 ```
 
-Result bundle: `/private/tmp/HabitHealthSyncPlan2Task5Debug/Logs/Test/Test-HabitHealthSync-2026.07.13_21-30-16-+0800.xcresult`
+Result bundle: `/private/tmp/HabitHealthSyncPlan2Task5Debug/Logs/Test/Test-HabitHealthSync-2026.07.13_22-33-13-+0800.xcresult`
 
-Result: 119 passed, 0 failed, 0 skipped.
+Result: 77 passed, 0 failed, 0 skipped.
+
+Full unit target after the final fixture correction:
+
+```sh
+xcodebuild -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncPlan2Task5Debug test -only-testing:HabitHealthSyncTests
+```
+
+Result bundle: `/private/tmp/HabitHealthSyncPlan2Task5Debug/Logs/Test/Test-HabitHealthSync-2026.07.13_22-42-17-+0800.xcresult`
+
+Result: 131 passed, 0 failed, 0 skipped.
+
+All unit and UI test bundles compiled:
+
+```sh
+xcodebuild -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncPlan2Task5Debug build-for-testing
+```
+
+Result: exit code 0.
 
 Strict unsigned iPhone build:
 
@@ -81,17 +132,26 @@ xcodebuild -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme Hab
 
 Result: exit code 0 with no diagnostics.
 
-Validation: working and staged `git diff --check` passed.
+Working and staged `git diff --check` both passed.
 
-## Bounded UI Commands
+## UI Runner Evidence
 
-Every `NutritionSmokeTests` method ran individually or in a small bounded invocation. The exact command shape was:
+Before the independent review, all seven `NutritionSmokeTests` and four affected `DashboardSmokeTests` were GREEN in bounded calls at `ad552e5`. The parent also independently reran these three current-at-the-time flows with exit code 0:
 
-```sh
-xcodebuild test -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,OS=latest,name=iPhone 17 Pro' -derivedDataPath /private/tmp/HabitHealthSyncPlan2Task5Debug -only-testing:HabitHealthSyncUITests/NutritionSmokeTests/<test-name>
+- `testBestCaloriesPopulateUntouchedRangeDefaultsAndValidationIsInline`
+- `testEditCreatesNewRevisionAndDeleteRemovesFuelImmediately`
+- `testHealthKitFailureRemainsVisibleAndRetryDoesNotDuplicateMeal`
+
+The review fix strengthens those UI tests, so fresh runtime execution was attempted. The first exact best-first selector stalled before any test assertion with:
+
+```text
+IDELaunchParametersSnapshot: DebuggerLLDB.DebuggerVersionStore.StoreError
+IDELaunchParametersSnapshot: no debugger version
 ```
 
-Selectors, all GREEN:
+It was interrupted after no progress. The iPhone 17 Pro was shut down, booted, and retried with `test-without-building`; the same host error blocked worker materialization and the command was interrupted. A clean iPhone 17 Pro Max was then booted and produced the same host-side error. No further UI selectors were launched because the failure was independent of selector and simulator, and the request explicitly prohibited leaving opaque UI commands running.
+
+Current review-fix UI runtime count is therefore not claimed as GREEN. `build-for-testing` proves all seven strengthened `NutritionSmokeTests` compile. Their selectors remain:
 
 - `testManualMealUpdatesFuelWithoutNetwork`
 - `testBestCaloriesPopulateUntouchedRangeDefaultsAndValidationIsInline`
@@ -100,24 +160,6 @@ Selectors, all GREEN:
 - `testMealSurfacePreservesFiveStableTabs`
 - `testLargestDynamicTypeFuelAndMealActionsDoNotOverlap`
 - `testCaptureTask5VisualQA`
-
-Result: 7 passed, 0 failed, 0 skipped across the bounded runs.
-
-Affected Dashboard smoke tests ran in two bounded pairs:
-
-```sh
-xcodebuild test -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,OS=latest,name=iPhone 17 Pro' -derivedDataPath /private/tmp/HabitHealthSyncPlan2Task5Debug -only-testing:HabitHealthSyncUITests/DashboardSmokeTests/testDailyCommandShowsCoreSections -only-testing:HabitHealthSyncUITests/DashboardSmokeTests/testDailyCommandShowsFiveStableTabLabels
-```
-
-```sh
-xcodebuild test -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,OS=latest,name=iPhone 17 Pro' -derivedDataPath /private/tmp/HabitHealthSyncPlan2Task5Debug -only-testing:HabitHealthSyncUITests/DashboardSmokeTests/testFiveStableTabLabelsRemainVisibleAfterSwitchingTabs -only-testing:HabitHealthSyncUITests/DashboardSmokeTests/testMealCommandShowsManualEntrySurface
-```
-
-Result: 4 passed, 0 failed, 0 skipped.
-
-One UI attempt encountered a simulator runner `Busy` preflight while the selected simulator was shut down. The exact iPhone 17 Pro destination was booted, and the same product test then passed. This was simulator infrastructure, not an assertion or app failure.
-
-The full UI target was intentionally not run. The requested seven Nutrition flows and four affected Dashboard flows were bounded and GREEN, avoiding another opaque long-running UI invocation.
 
 ## Visual Review
 
@@ -128,43 +170,37 @@ Inspected at original resolution:
 - `/private/tmp/task5-fuel-ax3.png`
 - `/private/tmp/task5-meals-ax3.png`
 
-Standard and AX captures have no internal control or text collisions. AX content is intentionally very large and scrolls under the translucent navigation and tab bars. `testLargestDynamicTypeFuelAndMealActionsDoNotOverlap` deterministically scrolls the long meal's delete action, asserts that it is hittable, and verifies `frame.maxY <= tabBar.frame.minY`; no safe-area production fix was needed.
+The standard and Accessibility XXXL captures have no internal control or text collisions. AX content is intentionally very large and scrolls beneath translucent navigation and tab bars. `testLargestDynamicTypeFuelAndMealActionsDoNotOverlap` deterministically calls `scrollToVisible`, requires the long meal's delete action to be hittable, and verifies `delete.frame.maxY <= tabBar.frame.minY`; this is standard translucent scroll behavior, so no safe-area workaround was added.
 
-## Files
+## Review Fix Files
 
 - `ios-health-sync/AppCoordinator.swift`
+- `ios-health-sync/FixtureHealthRepository.swift`
 - `ios-health-sync/FixtureNutritionHealthProvider.swift`
-- `ios-health-sync/FuelView.swift`
-- `ios-health-sync/HabitHealthSync.xcodeproj/project.pbxproj`
 - `ios-health-sync/HabitHealthSyncApp.swift`
 - `ios-health-sync/HabitHealthSyncTests/NutritionTests.swift`
-- `ios-health-sync/HabitHealthSyncUITests/DashboardSmokeTests.swift`
 - `ios-health-sync/HabitHealthSyncUITests/NutritionSmokeTests.swift`
 - `ios-health-sync/MealEntryView.swift`
 - `ios-health-sync/MealHistoryView.swift`
-- `ios-health-sync/MealPersistence.swift`
 - `ios-health-sync/MoreView.swift`
 - `ios-health-sync/NutritionDomain.swift`
-- `ios-health-sync/RootTabView.swift`
-- `ios-health-sync/TodayView.swift`
+- `ios-health-sync/NutritionHealthKit.swift`
 - `.superpowers/sdd/native-ios-plan2-task-5-report.md`
-
-## Feature Commit
-
-- `f2ec162e1e1bb03b1a3ab99c278e30776aadb62d feat: add offline meal tracking`
 
 ## Self-Review
 
-- Launch dependencies retain one reconciler and use the same meal store and nutrition provider for coordinator operations.
-- Fixture mode never invokes the live HealthKit factory and resets into an isolated in-memory container.
-- Local save and delete publication precede every asynchronous Health operation.
-- Aggregation distinguishes exact current, stale owned, absent owned, and pending tombstone states without double-counting app-owned calories or macros.
-- Retry keeps a failed meal visible and the per-meal reconciler gate prevents duplicate current sample sets.
-- Edits preserve UUID ownership and advance revision; deletes advance revision into a local tombstone before Health cleanup.
-- Long names wrap, invalid confirmation is disabled, numeric inputs use numeric keyboards, all action icons have accessibility labels, and all five tabs remain stable.
+- Raw snapshot totals and energy-anchored ownership remain unchanged while structured contributions add the information presentation needs.
+- Foreign Health values survive stale revision replacement, partial readability, and failed tombstone cleanup.
+- Local revision 2 is visible immediately over stale Health revision 1, including during suspended reads and after reconciliation failure.
+- Generation checks cover older reads, explicit reload, mutation, and cancellation; dashboard completion is independent.
+- Tombstone suppression lasts through successful Health deletion until a current fresh read commits.
+- Refresh/relaunch retry and explicit UI Retry cover active and deleted pending meals without duplicate coordinator tasks.
+- The shared Task 4 reconciler remains the only reconciler and still owns per-meal serialization.
+- Best-first replacement, high manual bounds, UUID stability, one-step revision advance, More without dashboard data, and five tabs are directly covered.
+- Fixture launches remain in-memory and do not call live HealthKit.
 - No signing, entitlements, xcuserdata, server code, live Health data, repository data, or unrelated files changed.
 
 ## Concerns
 
-- Signed real-device HealthKit authorization and sample acceptance remain the Task 7 gate defined by the plan; simulator fixtures cannot prove device authorization behavior.
-- While a tombstone is pending against a cached owned Health revision, Fuel deliberately falls back to active App meals because the aggregate Health snapshot cannot safely subtract one meal. Fresh Health totals resume after reconciliation.
+- The current strengthened UI assertions could not execute because Xcode's host `DebuggerVersionStore` failed before UI worker materialization on two simulator devices. This is the only review verification gap; the UI bundles compile and the prior bounded UI baseline is recorded above.
+- Signed real-device HealthKit authorization and sample acceptance remain the Task 7 gate; simulator fixtures cannot prove device authorization behavior.
