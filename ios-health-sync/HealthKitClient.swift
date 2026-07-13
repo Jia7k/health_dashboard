@@ -147,6 +147,101 @@ final class HealthKitClient: @unchecked Sendable {
         return try DietarySnapshotAggregator.snapshot(from: references)
     }
 
+    func samplesForMeal(id: UUID) async throws -> [DietarySampleReference] {
+        let predicate = ownedMealPredicate(id: id)
+        var references: [DietarySampleReference] = []
+
+        for descriptor in dietaryQuantityDescriptors {
+            let samples = try await dietarySamples(descriptor, matching: predicate)
+            references.append(contentsOf: samples.compactMap { sample in
+                let value = sample.quantity.doubleValue(for: descriptor.unit)
+                guard value.isFinite else { return nil }
+                return DietarySampleReference(
+                    sampleID: sample.uuid,
+                    nutrient: descriptor.nutrient,
+                    value: value,
+                    mealID: id,
+                    revision: NutritionMetadata.revisionValue(
+                        from: sample.metadata?[NutritionMetadata.revision]
+                    )
+                )
+            })
+        }
+        return references
+    }
+
+    func saveDietarySamples(for meal: Meal) async throws -> [DietarySampleReference] {
+        guard meal.revision >= 1,
+              (1...10_000).contains(meal.nutrition.caloriesBest),
+              dietaryMacroValues(for: meal).allSatisfy({ $0.isFinite && (0...1_000).contains($0) }) else {
+            throw HealthKitSyncError.invalidDietaryMeal
+        }
+
+        let metadata: [String: Any] = [
+            NutritionMetadata.mealID: meal.id.uuidString,
+            NutritionMetadata.revision: NSNumber(value: meal.revision),
+            NutritionMetadata.source: meal.source.rawValue
+        ]
+        var samples: [HKQuantitySample] = []
+        var references: [DietarySampleReference] = []
+
+        for descriptor in dietaryQuantityDescriptors {
+            let value = dietaryValue(for: descriptor.nutrient, in: meal)
+            if descriptor.nutrient != .energy, value == 0 { continue }
+            guard let type = HKObjectType.quantityType(forIdentifier: descriptor.identifier) else {
+                throw HealthKitSyncError.dietaryTypeUnavailable
+            }
+
+            let sample = HKQuantitySample(
+                type: type,
+                quantity: HKQuantity(unit: descriptor.unit, doubleValue: value),
+                start: meal.capturedAt,
+                end: meal.capturedAt,
+                metadata: metadata
+            )
+            samples.append(sample)
+            references.append(DietarySampleReference(
+                sampleID: sample.uuid,
+                nutrient: descriptor.nutrient,
+                value: value,
+                mealID: meal.id,
+                revision: meal.revision
+            ))
+        }
+
+        try await store.save(samples)
+        return references
+    }
+
+    func deleteDietarySamples(_ references: [DietarySampleReference]) async throws {
+        guard !references.isEmpty else { return }
+        guard let mealID = references.first?.mealID,
+              references.allSatisfy({
+                  $0.mealID == mealID && ($0.revision.map { $0 >= 1 } ?? false)
+              }) else {
+            throw HealthKitSyncError.invalidDietaryReferences
+        }
+
+        let mealPredicate = ownedMealPredicate(id: mealID)
+        var samplesToDelete: [HKQuantitySample] = []
+
+        for descriptor in dietaryQuantityDescriptors {
+            let nutrientReferences = references.filter { $0.nutrient == descriptor.nutrient }
+            guard !nutrientReferences.isEmpty else { continue }
+            let sampleIDs = Set(nutrientReferences.map(\.sampleID))
+            let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+                mealPredicate,
+                HKQuery.predicateForObjects(with: sampleIDs)
+            ])
+            let samples = try await dietarySamples(descriptor, matching: predicate)
+            samplesToDelete.append(contentsOf: samples.filter { sampleIDs.contains($0.uuid) })
+        }
+
+        if !samplesToDelete.isEmpty {
+            try await store.delete(samplesToDelete)
+        }
+    }
+
     func summariesForRecentDays(_ count: Int) async throws -> [HealthSummary] {
         let days = max(1, min(count, 180))
         let today = calendar.startOfDay(for: Date())
@@ -303,6 +398,35 @@ final class HealthKitClient: @unchecked Sendable {
         }
     }
 
+    private func dietarySamples(
+        _ descriptor: DietaryQuantityDescriptor,
+        matching predicate: NSPredicate
+    ) async throws -> [HKQuantitySample] {
+        guard let type = HKObjectType.quantityType(forIdentifier: descriptor.identifier) else {
+            throw HealthKitSyncError.dietaryTypeUnavailable
+        }
+
+        return try await executeQuery { state in
+            let query = HKSampleQuery(
+                sampleType: type,
+                predicate: predicate,
+                limit: HKObjectQueryNoLimit,
+                sortDescriptors: nil
+            ) { _, samples, error in
+                if let error {
+                    if self.isNoDataError(error) {
+                        state.resume(returning: [])
+                        return
+                    }
+                    state.resume(throwing: error)
+                    return
+                }
+                state.resume(returning: samples as? [HKQuantitySample] ?? [])
+            }
+            return query
+        }
+    }
+
     private func ownedNutritionMetadata(
         for sample: HKQuantitySample
     ) -> (mealID: UUID?, revision: Int?) {
@@ -315,6 +439,41 @@ final class HealthKitClient: @unchecked Sendable {
             from: sample.metadata?[NutritionMetadata.revision]
         )
         return (mealID, revision)
+    }
+
+    private func ownedMealPredicate(id: UUID) -> NSPredicate {
+        NSCompoundPredicate(andPredicateWithSubpredicates: [
+            HKQuery.predicateForObjects(from: HKSource.default()),
+            HKQuery.predicateForObjects(
+                withMetadataKey: NutritionMetadata.mealID,
+                operatorType: .equalTo,
+                value: id.uuidString
+            )
+        ])
+    }
+
+    private func dietaryValue(for nutrient: DietaryNutrient, in meal: Meal) -> Double {
+        switch nutrient {
+        case .energy:
+            return Double(meal.nutrition.caloriesBest)
+        case .protein:
+            return meal.nutrition.proteinGrams
+        case .carbohydrate:
+            return meal.nutrition.carbohydrateGrams
+        case .fat:
+            return meal.nutrition.fatGrams
+        case .fibre:
+            return meal.nutrition.fibreGrams
+        }
+    }
+
+    private func dietaryMacroValues(for meal: Meal) -> [Double] {
+        [
+            meal.nutrition.proteinGrams,
+            meal.nutrition.carbohydrateGrams,
+            meal.nutrition.fatGrams,
+            meal.nutrition.fibreGrams
+        ]
     }
 
     private func averageQuantity(
@@ -650,11 +809,20 @@ private final class HealthQueryState<Value: Sendable>: @unchecked Sendable {
 
 enum HealthKitSyncError: LocalizedError {
     case healthDataUnavailable
+    case dietaryTypeUnavailable
+    case invalidDietaryMeal
+    case invalidDietaryReferences
 
     var errorDescription: String? {
         switch self {
         case .healthDataUnavailable:
             return "Health data is not available on this device."
+        case .dietaryTypeUnavailable:
+            return "A required dietary HealthKit type is unavailable."
+        case .invalidDietaryMeal:
+            return "The meal contains invalid dietary values."
+        case .invalidDietaryReferences:
+            return "The dietary HealthKit references are invalid."
         }
     }
 }

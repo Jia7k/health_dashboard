@@ -1,6 +1,6 @@
 import Foundation
 
-enum DietaryNutrient: String, Codable, CaseIterable, Sendable {
+enum DietaryNutrient: String, Codable, CaseIterable, Hashable, Sendable {
     case energy, protein, carbohydrate, fat, fibre
 }
 
@@ -10,6 +10,15 @@ struct DietarySampleReference: Codable, Equatable, Sendable {
     let value: Double
     let mealID: UUID?
     let revision: Int?
+
+    static func expectedNutrients(for meal: Meal) -> Set<DietaryNutrient> {
+        var nutrients: Set<DietaryNutrient> = [.energy]
+        if meal.nutrition.proteinGrams != 0 { nutrients.insert(.protein) }
+        if meal.nutrition.carbohydrateGrams != 0 { nutrients.insert(.carbohydrate) }
+        if meal.nutrition.fatGrams != 0 { nutrients.insert(.fat) }
+        if meal.nutrition.fibreGrams != 0 { nutrients.insert(.fibre) }
+        return nutrients
+    }
 }
 
 struct DietaryHealthSnapshot: Equatable, Sendable {
@@ -20,6 +29,120 @@ struct DietaryHealthSnapshot: Equatable, Sendable {
 
 protocol NutritionHealthProviding: Sendable {
     func dietarySnapshot(for date: Date) async throws -> DietaryHealthSnapshot
+    func samplesForMeal(id: UUID) async throws -> [DietarySampleReference]
+    func saveDietarySamples(for meal: Meal) async throws -> [DietarySampleReference]
+    func deleteDietarySamples(_ references: [DietarySampleReference]) async throws
+}
+
+enum MealHealthKitReconciliationError: LocalizedError, Equatable {
+    case mealNotFound
+    case mealNotEligible
+
+    var errorDescription: String? {
+        switch self {
+        case .mealNotFound:
+            return "The meal could not be found."
+        case .mealNotEligible:
+            return "Only confirmed, failed, or deleted meals can be reconciled."
+        }
+    }
+}
+
+@MainActor
+final class MealHealthKitReconciler {
+    private let health: any NutritionHealthProviding
+    private let store: any MealStoring
+
+    init(health: any NutritionHealthProviding, store: any MealStoring) {
+        self.health = health
+        self.store = store
+    }
+
+    func reconcile(mealID: UUID) async throws {
+        guard let meal = try store.meal(id: mealID) else {
+            throw MealHealthKitReconciliationError.mealNotFound
+        }
+        try await reconcile(meal: meal)
+    }
+
+    func reconcile(meal: Meal) async throws {
+        if meal.status == .deleted {
+            try await delete(meal: meal)
+            return
+        }
+        guard meal.status == .confirmed || meal.status == .healthKitFailed else {
+            throw MealHealthKitReconciliationError.mealNotEligible
+        }
+
+        let existing = try await health.samplesForMeal(id: meal.id)
+            .filter { $0.mealID == meal.id }
+        let current = existing.filter { $0.revision == meal.revision }
+        let expected = DietarySampleReference.expectedNutrients(for: meal)
+        let currentNutrients = Set(current.map(\.nutrient))
+
+        if current.count == expected.count, currentNutrients == expected {
+            try store.markHealthKitSynced(
+                mealID: meal.id,
+                revision: meal.revision,
+                references: current
+            )
+            return
+        }
+
+        let obsolete = existing.filter { reference in
+            guard let revision = reference.revision else { return false }
+            return revision <= meal.revision
+        }
+
+        do {
+            if !obsolete.isEmpty {
+                try await health.deleteDietarySamples(obsolete)
+            }
+            let saved = try await health.saveDietarySamples(for: meal)
+            try store.markHealthKitSynced(
+                mealID: meal.id,
+                revision: meal.revision,
+                references: saved
+            )
+        } catch {
+            try? store.markHealthKitFailed(
+                mealID: meal.id,
+                revision: meal.revision,
+                message: error.localizedDescription
+            )
+            throw error
+        }
+    }
+
+    func delete(meal: Meal) async throws {
+        guard meal.status == .deleted else {
+            throw MealHealthKitReconciliationError.mealNotEligible
+        }
+
+        do {
+            let existing = try await health.samplesForMeal(id: meal.id)
+                .filter { $0.mealID == meal.id }
+            let deletable = existing.filter { reference in
+                guard let revision = reference.revision else { return false }
+                return revision <= meal.revision
+            }
+            if !deletable.isEmpty {
+                try await health.deleteDietarySamples(deletable)
+            }
+            try store.markHealthKitSynced(
+                mealID: meal.id,
+                revision: meal.revision,
+                references: []
+            )
+        } catch {
+            try? store.markHealthKitFailed(
+                mealID: meal.id,
+                revision: meal.revision,
+                message: error.localizedDescription
+            )
+            throw error
+        }
+    }
 }
 
 enum DietarySnapshotAggregationError: Error, Equatable, Sendable {

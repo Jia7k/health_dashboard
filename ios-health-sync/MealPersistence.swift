@@ -180,6 +180,7 @@ final class StoredMeal {
 enum MealStoreError: Error, Equatable {
     case mealNotFound
     case invalidStoredMeal
+    case revisionChanged
 }
 
 @MainActor
@@ -189,6 +190,12 @@ protocol MealStoring: AnyObject {
     func save(_ meal: Meal) throws
     func markDeleted(id: UUID, at date: Date) throws
     func pendingHealthKitMeals() throws -> [Meal]
+    func markHealthKitSynced(
+        mealID: UUID,
+        revision: Int,
+        references: [DietarySampleReference]
+    ) throws
+    func markHealthKitFailed(mealID: UUID, revision: Int, message: String) throws
 }
 
 @MainActor
@@ -248,6 +255,42 @@ final class SwiftDataMealStore: MealStoring {
                 if $0.capturedAt != $1.capturedAt { return $0.capturedAt < $1.capturedAt }
                 return $0.id.uuidString < $1.id.uuidString
             }
+    }
+
+    func markHealthKitSynced(
+        mealID: UUID,
+        revision: Int,
+        references: [DietarySampleReference]
+    ) throws {
+        guard let stored = try storedMeal(id: mealID) else {
+            throw MealStoreError.mealNotFound
+        }
+        guard stored.revision == revision else {
+            throw MealStoreError.revisionChanged
+        }
+
+        stored.lastReconciledRevision = revision
+        stored.healthKitSampleIDs = references.map { $0.sampleID.uuidString }
+        stored.lastHealthKitError = nil
+        if stored.status != MealStatus.deleted.rawValue {
+            stored.status = MealStatus.confirmed.rawValue
+        }
+        try saveContext()
+    }
+
+    func markHealthKitFailed(mealID: UUID, revision: Int, message: String) throws {
+        guard let stored = try storedMeal(id: mealID) else {
+            throw MealStoreError.mealNotFound
+        }
+        guard stored.revision == revision else {
+            throw MealStoreError.revisionChanged
+        }
+
+        stored.lastHealthKitError = message
+        if stored.status != MealStatus.deleted.rawValue {
+            stored.status = MealStatus.healthKitFailed.rawValue
+        }
+        try saveContext()
     }
 
     private func storedMeal(id: UUID) throws -> StoredMeal? {

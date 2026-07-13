@@ -98,6 +98,17 @@ final class NutritionTests: XCTestCase {
         )
     }
 
+    func testExpectedNutrientsIncludesEnergyAndOnlyNonzeroMacros() {
+        var meal = Meal.fixture()
+        meal.nutrition.proteinGrams = 0
+        meal.nutrition.fatGrams = 0
+
+        XCTAssertEqual(
+            DietarySampleReference.expectedNutrients(for: meal),
+            Set([.energy, .carbohydrate, .fibre])
+        )
+    }
+
     func testDietarySnapshotAggregationRejectsEnergyOverflow() {
         let samples = [
             DietarySampleReference(
@@ -313,6 +324,268 @@ final class NutritionTests: XCTestCase {
     }
 
     @MainActor
+    func testRetryDoesNotDuplicateCurrentRevision() async throws {
+        var meal = Meal.fixture(status: .healthKitFailed, revision: 3)
+        meal.lastHealthKitError = "Prior write failed"
+        let current = DietarySampleReference.completeSet(for: meal, revision: 3)
+        let health = RecordingNutritionHealthProvider(existing: current)
+        let store = try SwiftDataMealStore.inMemory(seed: [meal])
+        let reconciler = MealHealthKitReconciler(health: health, store: store)
+
+        try await reconciler.reconcile(mealID: meal.id)
+
+        let stored = try XCTUnwrap(store.meal(id: meal.id))
+        XCTAssertEqual(health.saveCalls, 0)
+        XCTAssertEqual(health.deleteCalls, 0)
+        XCTAssertEqual(stored.status, .confirmed)
+        XCTAssertEqual(stored.revision, 3)
+        XCTAssertEqual(stored.lastReconciledRevision, 3)
+        XCTAssertEqual(Set(stored.healthKitSampleIDs), Set(current.map(\.sampleID)))
+        XCTAssertNil(stored.lastHealthKitError)
+    }
+
+    @MainActor
+    func testCompleteCurrentRevisionDoesNotDeleteOlderOrNewerRevisions() async throws {
+        let meal = Meal.fixture(status: .confirmed, revision: 2)
+        let current = DietarySampleReference.completeSet(for: meal, revision: 2)
+        let existing = DietarySampleReference.completeSet(for: meal, revision: 1)
+            + current
+            + DietarySampleReference.completeSet(for: meal, revision: 3)
+        let health = RecordingNutritionHealthProvider(existing: existing)
+        let store = try SwiftDataMealStore.inMemory(seed: [meal])
+
+        try await MealHealthKitReconciler(health: health, store: store)
+            .reconcile(mealID: meal.id)
+
+        XCTAssertEqual(health.saveCalls, 0)
+        XCTAssertEqual(health.deleteCalls, 0)
+        XCTAssertEqual(health.existing.count, existing.count)
+        XCTAssertEqual(
+            Set(try XCTUnwrap(store.meal(id: meal.id)).healthKitSampleIDs),
+            Set(current.map(\.sampleID))
+        )
+    }
+
+    @MainActor
+    func testEditDeletesOnlyOlderAppOwnedRevisionThenWritesCurrent() async throws {
+        var original = Meal.fixture(status: .confirmed, revision: 1)
+        let older = DietarySampleReference.completeSet(for: original, revision: 1)
+        original.lastReconciledRevision = 1
+        original.healthKitSampleIDs = older.map(\.sampleID)
+        let store = try SwiftDataMealStore.inMemory(seed: [original])
+        var edited = original
+        edited.name = "Edited fixture meal"
+        edited.revision = 2
+        try store.save(edited)
+        let newer = DietarySampleReference.completeSet(for: edited, revision: 3)
+        let health = RecordingNutritionHealthProvider(existing: older + newer)
+
+        try await MealHealthKitReconciler(health: health, store: store)
+            .reconcile(mealID: edited.id)
+
+        let stored = try XCTUnwrap(store.meal(id: edited.id))
+        XCTAssertEqual(health.deletedRevisions, [1])
+        XCTAssertEqual(health.savedRevisions, [2])
+        XCTAssertTrue(health.existing.contains { $0.revision == 3 })
+        XCTAssertEqual(stored.revision, 2)
+        XCTAssertEqual(stored.lastReconciledRevision, 2)
+    }
+
+    @MainActor
+    func testPartialCurrentRevisionIsDeletedThenRewrittenAsCompleteSet() async throws {
+        let meal = Meal.fixture(status: .confirmed, revision: 4)
+        let complete = DietarySampleReference.completeSet(for: meal, revision: 4)
+        let partial = complete.filter { $0.nutrient != .fibre }
+        let health = RecordingNutritionHealthProvider(existing: partial)
+        let store = try SwiftDataMealStore.inMemory(seed: [meal])
+
+        try await MealHealthKitReconciler(health: health, store: store)
+            .reconcile(mealID: meal.id)
+
+        let current = health.existing.filter { $0.revision == meal.revision }
+        XCTAssertEqual(health.deletedRevisions, [4])
+        XCTAssertEqual(health.savedRevisions, [4])
+        XCTAssertEqual(current.count, complete.count)
+        XCTAssertEqual(Set(current.map(\.nutrient)), DietarySampleReference.expectedNutrients(for: meal))
+    }
+
+    @MainActor
+    func testDuplicateCurrentRevisionIsRewrittenAsOneCompleteSet() async throws {
+        let meal = Meal.fixture(status: .confirmed, revision: 5)
+        let complete = DietarySampleReference.completeSet(for: meal, revision: 5)
+        let duplicateEnergy = DietarySampleReference.fixture(
+            value: Double(meal.nutrition.caloriesBest),
+            mealID: meal.id,
+            revision: 5
+        )
+        let health = RecordingNutritionHealthProvider(existing: complete + [duplicateEnergy])
+        let store = try SwiftDataMealStore.inMemory(seed: [meal])
+
+        try await MealHealthKitReconciler(health: health, store: store)
+            .reconcile(mealID: meal.id)
+
+        let current = health.existing.filter { $0.revision == meal.revision }
+        XCTAssertEqual(health.deleteCalls, 1)
+        XCTAssertEqual(health.saveCalls, 1)
+        XCTAssertEqual(current.count, complete.count)
+        XCTAssertEqual(Set(current.map(\.nutrient)), DietarySampleReference.expectedNutrients(for: meal))
+    }
+
+    @MainActor
+    func testWriteFailureLeavesVisibleRetryableMealWithoutAdvancingRevision() async throws {
+        var meal = Meal.fixture(status: .confirmed, revision: 2)
+        meal.lastReconciledRevision = 1
+        let older = DietarySampleReference.completeSet(for: meal, revision: 1)
+        let health = RecordingNutritionHealthProvider(
+            existing: older,
+            saveFailuresBeforePersisting: 1
+        )
+        let store = try SwiftDataMealStore.inMemory(seed: [meal])
+
+        do {
+            try await MealHealthKitReconciler(health: health, store: store)
+                .reconcile(mealID: meal.id)
+            XCTFail("Expected the synthetic HealthKit write failure")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Synthetic dietary write failure")
+        }
+
+        let stored = try XCTUnwrap(store.meal(id: meal.id))
+        XCTAssertEqual(stored.status, .healthKitFailed)
+        XCTAssertEqual(stored.revision, 2)
+        XCTAssertEqual(stored.lastReconciledRevision, 1)
+        XCTAssertEqual(stored.lastHealthKitError, "Synthetic dietary write failure")
+        XCTAssertEqual(try store.meals(on: meal.mealDate).map(\.id), [meal.id])
+        XCTAssertEqual(health.deletedRevisions, [1])
+        XCTAssertEqual(health.saveCalls, 1)
+    }
+
+    @MainActor
+    func testRetryAfterWriteFailureCreatesOnlyOneCurrentSet() async throws {
+        let meal = Meal.fixture(status: .confirmed, revision: 2)
+        let health = RecordingNutritionHealthProvider(
+            existing: [],
+            saveFailuresBeforePersisting: 1
+        )
+        let store = try SwiftDataMealStore.inMemory(seed: [meal])
+        let reconciler = MealHealthKitReconciler(health: health, store: store)
+
+        do {
+            try await reconciler.reconcile(mealID: meal.id)
+            XCTFail("Expected the first write to fail")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Synthetic dietary write failure")
+        }
+        try await reconciler.reconcile(mealID: meal.id)
+        try await reconciler.reconcile(mealID: meal.id)
+
+        let current = health.existing.filter { $0.revision == meal.revision }
+        let stored = try XCTUnwrap(store.meal(id: meal.id))
+        XCTAssertEqual(health.saveCalls, 2)
+        XCTAssertEqual(health.savedRevisions, [2])
+        XCTAssertEqual(current.count, DietarySampleReference.expectedNutrients(for: meal).count)
+        XCTAssertEqual(stored.status, .confirmed)
+        XCTAssertEqual(stored.revision, 2)
+        XCTAssertEqual(stored.lastReconciledRevision, 2)
+        XCTAssertNil(stored.lastHealthKitError)
+    }
+
+    @MainActor
+    func testRetryAfterAmbiguousWriteSuccessDoesNotDuplicateCurrentRevision() async throws {
+        let meal = Meal.fixture(status: .confirmed, revision: 6)
+        let health = RecordingNutritionHealthProvider(
+            existing: [],
+            saveFailuresAfterPersisting: 1
+        )
+        let store = try SwiftDataMealStore.inMemory(seed: [meal])
+        let reconciler = MealHealthKitReconciler(health: health, store: store)
+
+        do {
+            try await reconciler.reconcile(mealID: meal.id)
+            XCTFail("Expected the synthetic ambiguous write result")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Synthetic ambiguous dietary write result")
+        }
+        try await reconciler.reconcile(mealID: meal.id)
+
+        let current = health.existing.filter { $0.revision == meal.revision }
+        XCTAssertEqual(health.saveCalls, 1)
+        XCTAssertEqual(health.deleteCalls, 0)
+        XCTAssertEqual(current.count, DietarySampleReference.expectedNutrients(for: meal).count)
+        XCTAssertEqual(try store.meal(id: meal.id)?.lastReconciledRevision, 6)
+    }
+
+    @MainActor
+    func testTombstoneDeletesOnlyExactOlderMealSamplesAndMarksDeletionCurrent() async throws {
+        var meal = Meal.fixture(status: .confirmed, revision: 2)
+        let owned = DietarySampleReference.completeSet(for: meal, revision: 2)
+        meal.lastReconciledRevision = 2
+        meal.healthKitSampleIDs = owned.map(\.sampleID)
+        let store = try SwiftDataMealStore.inMemory(seed: [meal])
+        try store.markDeleted(id: meal.id, at: Date(timeIntervalSince1970: 300))
+        let tombstone = try XCTUnwrap(store.meal(id: meal.id))
+        let newer = DietarySampleReference.completeSet(for: tombstone, revision: 4)
+        let otherMeal = Meal.fixture(
+            id: UUID(uuidString: "00000000-0000-4000-8000-000000000099")!,
+            itemID: UUID(uuidString: "00000000-0000-4000-8000-000000000199")!,
+            revision: 2
+        )
+        let unrelated = DietarySampleReference.completeSet(for: otherMeal, revision: 2)
+        let health = RecordingNutritionHealthProvider(existing: owned + newer + unrelated)
+
+        try await MealHealthKitReconciler(health: health, store: store)
+            .delete(meal: tombstone)
+
+        let stored = try XCTUnwrap(store.meal(id: meal.id))
+        XCTAssertEqual(health.queriedMealIDs, [meal.id])
+        XCTAssertEqual(Set(health.deletedSampleIDs), Set(owned.map(\.sampleID)))
+        XCTAssertTrue(health.existing.contains { $0.mealID == meal.id && $0.revision == 4 })
+        XCTAssertTrue(health.existing.contains { $0.mealID == otherMeal.id })
+        XCTAssertEqual(health.saveCalls, 0)
+        XCTAssertEqual(stored.status, .deleted)
+        XCTAssertEqual(stored.revision, 3)
+        XCTAssertEqual(stored.lastReconciledRevision, 3)
+        XCTAssertTrue(stored.healthKitSampleIDs.isEmpty)
+        XCTAssertNil(stored.lastHealthKitError)
+        XCTAssertNotNil(try store.meal(id: meal.id))
+    }
+
+    @MainActor
+    func testDeleteFailureRemainsPendingUntilRetryThenBecomesIdempotent() async throws {
+        var meal = Meal.fixture(status: .confirmed, revision: 2)
+        let owned = DietarySampleReference.completeSet(for: meal, revision: 2)
+        meal.lastReconciledRevision = 2
+        meal.healthKitSampleIDs = owned.map(\.sampleID)
+        let store = try SwiftDataMealStore.inMemory(seed: [meal])
+        try store.markDeleted(id: meal.id, at: Date(timeIntervalSince1970: 300))
+        let health = RecordingNutritionHealthProvider(existing: owned, deleteFailures: 1)
+        let reconciler = MealHealthKitReconciler(health: health, store: store)
+
+        do {
+            try await reconciler.reconcile(mealID: meal.id)
+            XCTFail("Expected the first deletion to fail")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Synthetic dietary delete failure")
+        }
+        var stored = try XCTUnwrap(store.meal(id: meal.id))
+        XCTAssertEqual(stored.status, .deleted)
+        XCTAssertEqual(stored.revision, 3)
+        XCTAssertEqual(stored.lastReconciledRevision, 2)
+        XCTAssertEqual(stored.lastHealthKitError, "Synthetic dietary delete failure")
+
+        try await reconciler.reconcile(mealID: meal.id)
+        try await reconciler.reconcile(mealID: meal.id)
+
+        stored = try XCTUnwrap(store.meal(id: meal.id))
+        XCTAssertEqual(health.deleteCalls, 2)
+        XCTAssertEqual(health.deletedRevisions, [2])
+        XCTAssertEqual(stored.status, .deleted)
+        XCTAssertEqual(stored.revision, 3)
+        XCTAssertEqual(stored.lastReconciledRevision, 3)
+        XCTAssertNil(stored.lastHealthKitError)
+    }
+
+    @MainActor
     func testV1MigrationPreservesProfileHabitsAndEntriesWithNoMeals() throws {
         let locations = try temporaryStoreLocations()
         defer { try? FileManager.default.removeItem(at: locations.directory) }
@@ -397,6 +670,98 @@ private struct FakeNutritionHealthProvider: NutritionHealthProviding {
 
     func dietarySnapshot(for date: Date) async throws -> DietaryHealthSnapshot {
         try DietarySnapshotAggregator.snapshot(from: samples)
+    }
+
+    func samplesForMeal(id: UUID) async throws -> [DietarySampleReference] {
+        samples.filter { $0.mealID == id }
+    }
+
+    func saveDietarySamples(for meal: Meal) async throws -> [DietarySampleReference] {
+        DietarySampleReference.completeSet(for: meal, revision: meal.revision)
+    }
+
+    func deleteDietarySamples(_ references: [DietarySampleReference]) async throws {}
+}
+
+private enum RecordingNutritionHealthError: LocalizedError {
+    case write
+    case delete
+    case ambiguousWrite
+
+    var errorDescription: String? {
+        switch self {
+        case .write:
+            return "Synthetic dietary write failure"
+        case .delete:
+            return "Synthetic dietary delete failure"
+        case .ambiguousWrite:
+            return "Synthetic ambiguous dietary write result"
+        }
+    }
+}
+
+private final class RecordingNutritionHealthProvider: NutritionHealthProviding, @unchecked Sendable {
+    private(set) var existing: [DietarySampleReference]
+    private(set) var queriedMealIDs: [UUID] = []
+    private(set) var saveCalls = 0
+    private(set) var deleteCalls = 0
+    private(set) var savedRevisions: [Int] = []
+    private(set) var deletedRevisions: [Int] = []
+    private(set) var deletedSampleIDs: [UUID] = []
+    private var saveFailuresBeforePersisting: Int
+    private var saveFailuresAfterPersisting: Int
+    private var deleteFailures: Int
+
+    init(
+        existing: [DietarySampleReference],
+        saveFailuresBeforePersisting: Int = 0,
+        saveFailuresAfterPersisting: Int = 0,
+        deleteFailures: Int = 0
+    ) {
+        self.existing = existing
+        self.saveFailuresBeforePersisting = saveFailuresBeforePersisting
+        self.saveFailuresAfterPersisting = saveFailuresAfterPersisting
+        self.deleteFailures = deleteFailures
+    }
+
+    func dietarySnapshot(for date: Date) async throws -> DietaryHealthSnapshot {
+        try DietarySnapshotAggregator.snapshot(from: existing)
+    }
+
+    func samplesForMeal(id: UUID) async throws -> [DietarySampleReference] {
+        queriedMealIDs.append(id)
+        return existing.filter { $0.mealID == id }
+    }
+
+    func saveDietarySamples(for meal: Meal) async throws -> [DietarySampleReference] {
+        saveCalls += 1
+        if saveFailuresBeforePersisting > 0 {
+            saveFailuresBeforePersisting -= 1
+            throw RecordingNutritionHealthError.write
+        }
+
+        let saved = DietarySampleReference.completeSet(for: meal, revision: meal.revision)
+        existing.append(contentsOf: saved)
+        savedRevisions = Array(Set(savedRevisions + [meal.revision])).sorted()
+
+        if saveFailuresAfterPersisting > 0 {
+            saveFailuresAfterPersisting -= 1
+            throw RecordingNutritionHealthError.ambiguousWrite
+        }
+        return saved
+    }
+
+    func deleteDietarySamples(_ references: [DietarySampleReference]) async throws {
+        deleteCalls += 1
+        if deleteFailures > 0 {
+            deleteFailures -= 1
+            throw RecordingNutritionHealthError.delete
+        }
+
+        let sampleIDs = Set(references.map(\.sampleID))
+        existing.removeAll { sampleIDs.contains($0.sampleID) }
+        deletedSampleIDs.append(contentsOf: references.map(\.sampleID))
+        deletedRevisions = Array(Set(deletedRevisions + references.compactMap(\.revision))).sorted()
     }
 }
 
