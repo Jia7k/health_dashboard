@@ -190,6 +190,7 @@ protocol MealStoring: AnyObject {
     func meal(id: UUID) throws -> Meal?
     func save(_ meal: Meal) throws
     func markDeleted(id: UUID, at date: Date) throws
+    func tombstones() throws -> [Meal]
     func pendingHealthKitMeals() throws -> [Meal]
     func markHealthKitSynced(
         mealID: UUID,
@@ -253,6 +254,17 @@ final class SwiftDataMealStore: MealStoring {
         stored.updatedAt = date
         stored.revision += 1
         try saveContext()
+    }
+
+    func tombstones() throws -> [Meal] {
+        try context.fetch(FetchDescriptor<StoredMeal>())
+            .filter { $0.status == MealStatus.deleted.rawValue }
+            .map { try $0.domainMeal() }
+            .sorted {
+                if $0.mealDate != $1.mealDate { return $0.mealDate > $1.mealDate }
+                if $0.capturedAt != $1.capturedAt { return $0.capturedAt > $1.capturedAt }
+                return $0.id.uuidString < $1.id.uuidString
+            }
     }
 
     func pendingHealthKitMeals() throws -> [Meal] {

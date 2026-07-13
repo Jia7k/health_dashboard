@@ -140,6 +140,7 @@ enum NutritionAggregator {
         meals: [Meal],
         health: DietaryHealthSnapshot?,
         goal: Int?,
+        tombstoneIDs: Set<UUID> = [],
         pendingTombstoneIDs: Set<UUID> = []
     ) -> DailyNutrition {
         guard let health, health.hasAnySamples else {
@@ -147,7 +148,8 @@ enum NutritionAggregator {
         }
 
         let includedMeals = meals.filter(isIncluded)
-        let relevantMealIDs = Set(includedMeals.map(\.id)).union(pendingTombstoneIDs)
+        let suppressedTombstoneIDs = tombstoneIDs.union(pendingTombstoneIDs)
+        let relevantMealIDs = Set(includedMeals.map(\.id)).union(suppressedTombstoneIDs)
         let relevantContributions = health.ownedContributions.filter {
             relevantMealIDs.contains($0.mealID)
         }
@@ -157,6 +159,7 @@ enum NutritionAggregator {
         }
 
         var hasPendingRevision = !pendingTombstoneIDs.isEmpty
+            || relevantContributions.contains { suppressedTombstoneIDs.contains($0.mealID) }
         for meal in includedMeals {
             let contributions = relevantContributions.filter { $0.mealID == meal.id }
             let matching = contributions.first { $0.revision == meal.revision }
@@ -167,10 +170,18 @@ enum NutritionAggregator {
             if let matching {
                 let expectedNutrients = DietarySampleReference.expectedNutrients(for: meal)
                 if health.currentOwnedRevisions[meal.id] != meal.revision
-                    || !expectedNutrients.isSubset(of: matching.observedNutrients) {
+                    || matching.observedNutrients != expectedNutrients
+                    || expectedNutrients.contains(where: { matching.sampleCounts[$0] != 1 }) {
                     hasPendingRevision = true
                 }
-                add(mergedValues(for: meal, contribution: matching), to: &values)
+                add(
+                    mergedValues(
+                        for: meal,
+                        contribution: matching,
+                        expectedNutrients: expectedNutrients
+                    ),
+                    to: &values
+                )
             } else {
                 add(meal.nutrition, to: &values)
                 hasPendingRevision = true
@@ -186,41 +197,49 @@ enum NutritionAggregator {
 
     private static func mergedValues(
         for meal: Meal,
-        contribution: DietaryOwnedContribution
+        contribution: DietaryOwnedContribution,
+        expectedNutrients: Set<DietaryNutrient>
     ) -> NutritionValues {
         var values = meal.nutrition
-        if contribution.observedNutrients.contains(.energy) {
+        if usesHealthValue(.energy, from: contribution, expectedNutrients: expectedNutrients) {
             let healthBest = contribution.values.caloriesBest
             values.caloriesBest = healthBest
             values.caloriesLower = offset(
                 healthBest,
-                by: meal.nutrition.caloriesLower - meal.nutrition.caloriesBest,
-                fallback: meal.nutrition.caloriesLower
+                localBound: meal.nutrition.caloriesLower,
+                localBest: meal.nutrition.caloriesBest
             )
             values.caloriesUpper = offset(
                 healthBest,
-                by: meal.nutrition.caloriesUpper - meal.nutrition.caloriesBest,
-                fallback: meal.nutrition.caloriesUpper
+                localBound: meal.nutrition.caloriesUpper,
+                localBest: meal.nutrition.caloriesBest
             )
         }
-        if contribution.observedNutrients.contains(.protein) {
+        if usesHealthValue(.protein, from: contribution, expectedNutrients: expectedNutrients) {
             values.proteinGrams = contribution.values.proteinGrams
         }
-        if contribution.observedNutrients.contains(.carbohydrate) {
+        if usesHealthValue(.carbohydrate, from: contribution, expectedNutrients: expectedNutrients) {
             values.carbohydrateGrams = contribution.values.carbohydrateGrams
         }
-        if contribution.observedNutrients.contains(.fat) {
+        if usesHealthValue(.fat, from: contribution, expectedNutrients: expectedNutrients) {
             values.fatGrams = contribution.values.fatGrams
         }
-        if contribution.observedNutrients.contains(.fibre) {
+        if usesHealthValue(.fibre, from: contribution, expectedNutrients: expectedNutrients) {
             values.fibreGrams = contribution.values.fibreGrams
         }
         return values
     }
 
-    private static func offset(_ value: Int, by offset: Int, fallback: Int) -> Int {
-        let (result, overflow) = value.addingReportingOverflow(offset)
-        return overflow ? fallback : result
+    private static func usesHealthValue(
+        _ nutrient: DietaryNutrient,
+        from contribution: DietaryOwnedContribution,
+        expectedNutrients: Set<DietaryNutrient>
+    ) -> Bool {
+        expectedNutrients.contains(nutrient) && contribution.sampleCounts[nutrient] == 1
+    }
+
+    private static func offset(_ value: Int, localBound: Int, localBest: Int) -> Int {
+        clampedAdd(value, clampedSubtract(localBound, localBest))
     }
 
     private static func total(_ meals: [Meal]) -> NutritionValues {
@@ -236,9 +255,9 @@ enum NutritionAggregator {
     }
 
     private static func add(_ value: NutritionValues, to total: inout NutritionValues) {
-        total.caloriesBest += value.caloriesBest
-        total.caloriesLower += value.caloriesLower
-        total.caloriesUpper += value.caloriesUpper
+        total.caloriesBest = clampedAdd(total.caloriesBest, value.caloriesBest)
+        total.caloriesLower = clampedAdd(total.caloriesLower, value.caloriesLower)
+        total.caloriesUpper = clampedAdd(total.caloriesUpper, value.caloriesUpper)
         total.proteinGrams += value.proteinGrams
         total.carbohydrateGrams += value.carbohydrateGrams
         total.fatGrams += value.fatGrams
@@ -246,12 +265,24 @@ enum NutritionAggregator {
     }
 
     private static func subtract(_ value: NutritionValues, from total: inout NutritionValues) {
-        total.caloriesBest -= value.caloriesBest
-        total.caloriesLower -= value.caloriesLower
-        total.caloriesUpper -= value.caloriesUpper
+        total.caloriesBest = clampedSubtract(total.caloriesBest, value.caloriesBest)
+        total.caloriesLower = clampedSubtract(total.caloriesLower, value.caloriesLower)
+        total.caloriesUpper = clampedSubtract(total.caloriesUpper, value.caloriesUpper)
         total.proteinGrams -= value.proteinGrams
         total.carbohydrateGrams -= value.carbohydrateGrams
         total.fatGrams -= value.fatGrams
         total.fibreGrams -= value.fibreGrams
+    }
+
+    private static func clampedAdd(_ lhs: Int, _ rhs: Int) -> Int {
+        let (value, overflow) = lhs.addingReportingOverflow(rhs)
+        guard overflow else { return value }
+        return rhs >= 0 ? Int.max : Int.min
+    }
+
+    private static func clampedSubtract(_ lhs: Int, _ rhs: Int) -> Int {
+        let (value, overflow) = lhs.subtractingReportingOverflow(rhs)
+        guard overflow else { return value }
+        return rhs >= 0 ? Int.min : Int.max
     }
 }

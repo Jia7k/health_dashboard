@@ -34,7 +34,6 @@ final class AppCoordinator: ObservableObject {
     private var nutritionGeneration: UInt64 = 0
     private var reconciliationTasks: [UUID: Task<Void, Never>] = [:]
     private var reconciliationTokens: [UUID: UUID] = [:]
-    private var suppressedTombstoneIDs: Set<UUID> = []
 
     init(
         health: any HealthDataProviding,
@@ -137,17 +136,21 @@ final class AppCoordinator: ObservableObject {
             let activeMeals = try mealStore.allMeals()
             let goal = try store.loadProfile().dailyCalorieGoal
             let mealDate = selectedDate()
+            let tombstoneIDs = Set(try mealStore.tombstones().map(\.id))
             let pendingDeletedMeals = try mealStore.pendingHealthKitMeals().filter {
-                $0.status == .deleted && $0.mealDate == mealDate
+                $0.status == .deleted
             }
-            suppressedTombstoneIDs.formUnion(pendingDeletedMeals.map(\.id))
+            let selectedPendingTombstoneIDs = Set(pendingDeletedMeals.compactMap { meal in
+                meal.mealDate == mealDate ? meal.id : nil
+            })
             meals = activeMeals
             pendingMealDeletions = pendingDeletedMeals
             dailyNutrition = NutritionAggregator.daily(
                 meals: activeMeals.filter { $0.mealDate == mealDate },
                 health: dietaryHealthSnapshot,
                 goal: goal,
-                pendingTombstoneIDs: suppressedTombstoneIDs
+                tombstoneIDs: tombstoneIDs,
+                pendingTombstoneIDs: selectedPendingTombstoneIDs
             )
         } catch {
             nutritionErrorMessage = error.localizedDescription
@@ -174,7 +177,6 @@ final class AppCoordinator: ObservableObject {
         }
         invalidateNutritionRead()
         try mealStore.markDeleted(id: id, at: now())
-        suppressedTombstoneIDs.insert(id)
         reloadLocalNutrition()
         reconcileMeal(id: id)
     }
@@ -234,7 +236,6 @@ final class AppCoordinator: ObservableObject {
         guard generation == nutritionGeneration else { return }
         dietaryHealthSnapshot = snapshot
         nutritionErrorMessage = nil
-        clearReconciledTombstoneSuppressions()
         nutritionReadTask = nil
         reloadLocalNutrition()
     }
@@ -246,25 +247,10 @@ final class AppCoordinator: ObservableObject {
         reloadLocalNutrition()
     }
 
-    private func clearReconciledTombstoneSuppressions() {
-        guard let mealStore else { return }
-        do {
-            let pendingIDs = Set(try mealStore.pendingHealthKitMeals().compactMap { meal in
-                meal.status == .deleted ? meal.id : nil
-            })
-            suppressedTombstoneIDs.formIntersection(pendingIDs)
-        } catch {
-            nutritionErrorMessage = error.localizedDescription
-        }
-    }
-
     private func enqueuePendingReconciliations() {
         guard let mealStore, reconciler != nil else { return }
         do {
             for meal in try mealStore.pendingHealthKitMeals() {
-                if meal.status == .deleted {
-                    suppressedTombstoneIDs.insert(meal.id)
-                }
                 reconcileMeal(id: meal.id)
             }
         } catch {

@@ -46,8 +46,8 @@ final class NutritionSmokeTests: XCTestCase {
         XCTAssertTrue(confirmMeal.isEnabled)
         confirmMeal.tap()
 
-        XCTAssertTrue(app.staticTexts["10000 kcal"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["10000-12000 estimated range"].exists)
+        XCTAssertTrue(app.staticTexts["10,000 kcal"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["10,000-12,000 estimated range"].exists)
     }
 
     func testHealthKitFailureRemainsVisibleAndRetryDoesNotDuplicateMeal() {
@@ -95,7 +95,7 @@ final class NutritionSmokeTests: XCTestCase {
         app.buttons["Delete Lunch"].tap()
         XCTAssertTrue(app.alerts["Delete meal?"].waitForExistence(timeout: 3))
         app.buttons["Delete meal"].tap()
-        XCTAssertFalse(app.staticTexts["Lunch"].waitForExistence(timeout: 1))
+        XCTAssertFalse(app.otherElements[originalIdentifier].waitForExistence(timeout: 1))
         let retryDeletion = app.buttons["Retry Health deletion Lunch"]
         XCTAssertTrue(retryDeletion.waitForExistence(timeout: 3))
         app.tabBars.buttons["Today"].tap()
@@ -124,7 +124,7 @@ final class NutritionSmokeTests: XCTestCase {
         ])
         noDashboard.tabBars.buttons["More"].tap()
         XCTAssertTrue(noDashboard.staticTexts["No data"].waitForExistence(timeout: 3))
-        let mealSync = noDashboard.otherElements["more.mealSync"]
+        let mealSync = noDashboard.descendants(matching: .any)["more.mealSync"]
         XCTAssertTrue(mealSync.exists)
         XCTAssertTrue(mealSync.label.contains("Meal sync"))
     }
@@ -254,9 +254,7 @@ final class NutritionSmokeTests: XCTestCase {
         let textField = app.textFields[field]
         textField.scrollToVisible(in: app)
         XCTAssertTrue(textField.isHittable, "Field is not hittable: \(field)")
-        let currentValue = textField.value as? String ?? ""
-        textField.tap()
-        textField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: currentValue.count))
+        textField.tap(withNumberOfTaps: 3, numberOfTouches: 1)
         textField.typeText(text)
         let done = app.buttons["Done"]
         if done.exists {

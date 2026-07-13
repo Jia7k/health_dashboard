@@ -239,6 +239,25 @@ final class NutritionTests: XCTestCase {
         XCTAssertEqual(result.goal, 2_250)
     }
 
+    func testDailyAggregateClampsExtremeUpperRangeWithForeignHealth() throws {
+        let meal = Meal.fixture(
+            status: .confirmed,
+            best: 10_000,
+            lower: 10_000,
+            upper: Int.max
+        )
+        let health = try DietarySnapshotAggregator.snapshot(from: [
+            .foreign(type: .energy, value: 125)
+        ])
+
+        let result = NutritionAggregator.daily(meals: [meal], health: health, goal: nil)
+
+        XCTAssertEqual(result.values.caloriesBest, 10_125)
+        XCTAssertEqual(result.values.caloriesLower, 10_125)
+        XCTAssertEqual(result.values.caloriesUpper, Int.max)
+        XCTAssertEqual(result.provenance, .healthKitPlusPending)
+    }
+
     func testDailyAggregateExcludesDeletedMealsAndPreservesMacroPrecision() {
         var included = Meal.fixture(status: .confirmed, best: 100, lower: 90, upper: 110)
         included.nutrition.proteinGrams = 12.34
@@ -384,6 +403,28 @@ final class NutritionTests: XCTestCase {
         XCTAssertEqual(result.provenance, .healthKitPlusPending)
     }
 
+    func testDailyAggregateUsesLocalValueForDuplicateCurrentOwnedEnergy() throws {
+        let meal = Meal.fixture(status: .confirmed, revision: 2, best: 600, lower: 550, upper: 700)
+        let health = try DietarySnapshotAggregator.snapshot(from:
+            DietarySampleReference.completeSet(for: meal, revision: 2)
+            + [
+                .fixture(value: 600, mealID: meal.id, revision: 2),
+                .foreign(type: .energy, value: 125)
+            ]
+        )
+
+        XCTAssertEqual(health.totals.caloriesBest, 1_325)
+        let contribution = try XCTUnwrap(health.ownedContributions.first)
+        XCTAssertEqual(contribution.sampleCounts[.energy], 2)
+
+        let result = NutritionAggregator.daily(meals: [meal], health: health, goal: nil)
+
+        XCTAssertEqual(result.values.caloriesBest, 725)
+        XCTAssertEqual(result.values.caloriesLower, 675)
+        XCTAssertEqual(result.values.caloriesUpper, 825)
+        XCTAssertEqual(result.provenance, .healthKitPlusPending)
+    }
+
     func testDailyAggregateSubtractsPendingTombstoneOwnedSamplesButKeepsForeignSamples() throws {
         let deleted = Meal.fixture(status: .deleted, revision: 2, best: 500, lower: 450, upper: 600)
         let health = try DietarySnapshotAggregator.snapshot(from:
@@ -406,6 +447,23 @@ final class NutritionTests: XCTestCase {
         XCTAssertEqual(result.values.caloriesUpper, 125)
         XCTAssertEqual(result.values.proteinGrams, 5)
         XCTAssertEqual(result.provenance, .healthKitPlusPending)
+    }
+
+    func testHistoricalTombstoneWithoutSelectedDayContributionDoesNotMarkHealthPending() throws {
+        let tombstoneID = UUID(uuidString: "00000000-0000-4000-8000-000000000109")!
+        let health = try DietarySnapshotAggregator.snapshot(from: [
+            .foreign(type: .energy, value: 125)
+        ])
+
+        let result = NutritionAggregator.daily(
+            meals: [],
+            health: health,
+            goal: nil,
+            tombstoneIDs: [tombstoneID]
+        )
+
+        XCTAssertEqual(result.values.caloriesBest, 125)
+        XCTAssertEqual(result.provenance, .healthKit)
     }
 
     @MainActor
@@ -624,6 +682,102 @@ final class NutritionTests: XCTestCase {
     }
 
     @MainActor
+    func testHistoricalFailedTombstoneIsVisibleAndRetryableWhileTodayIsSelected() async throws {
+        let container = try AppModelContainer.makeInMemory()
+        let mealStore = SwiftDataMealStore(container: container)
+        var meal = Meal.fixture(
+            id: UUID(uuidString: "00000000-0000-4000-8000-000000000107")!,
+            status: .confirmed,
+            revision: 1
+        )
+        meal.name = "Yesterday lunch"
+        meal.mealDate = "2026-07-12"
+        meal.lastReconciledRevision = 1
+        try mealStore.save(meal)
+        try mealStore.markDeleted(id: meal.id, at: Date(timeIntervalSince1970: 300))
+        let tombstone = try XCTUnwrap(mealStore.meal(id: meal.id))
+        try mealStore.markHealthKitFailed(
+            mealID: meal.id,
+            revision: tombstone.revision,
+            message: "Historical deletion failed"
+        )
+        let nutritionHealth = RecordingNutritionHealthProvider(
+            existing: DietarySampleReference.completeSet(for: meal, revision: 1)
+        )
+        let coordinator = AppCoordinator(
+            health: FixtureHealthRepository(),
+            store: SwiftDataAppStore(container: container),
+            cache: MemoryDashboardCache(),
+            mealStore: mealStore,
+            nutritionHealth: nutritionHealth,
+            reconciler: MealHealthKitReconciler(health: nutritionHealth, store: mealStore),
+            launchArguments: [],
+            selectedDate: { "2026-07-13" }
+        )
+
+        coordinator.reloadLocalNutrition()
+
+        XCTAssertEqual(coordinator.pendingMealDeletions.map(\.id), [meal.id])
+        XCTAssertEqual(coordinator.pendingMealDeletions.first?.mealDate, "2026-07-12")
+        XCTAssertEqual(coordinator.pendingMealDeletions.first?.lastHealthKitError, "Historical deletion failed")
+
+        coordinator.retryHealthSync(mealID: meal.id)
+        await waitUntilNutrition {
+            (try? mealStore.meal(id: meal.id)?.lastReconciledRevision) == tombstone.revision
+                && coordinator.pendingMealDeletions.isEmpty
+        }
+
+        XCTAssertEqual(nutritionHealth.deleteCalls, 1)
+    }
+
+    @MainActor
+    func testReconciledTombstoneSuppressesNewerOwnedHealthRevisionAndKeepsForeignValues() async throws {
+        let container = try AppModelContainer.makeInMemory()
+        let mealStore = SwiftDataMealStore(container: container)
+        var meal = Meal.fixture(
+            id: UUID(uuidString: "00000000-0000-4000-8000-000000000108")!,
+            status: .confirmed,
+            revision: 1,
+            best: 600,
+            lower: 550,
+            upper: 700
+        )
+        meal.lastReconciledRevision = 1
+        try mealStore.save(meal)
+        try mealStore.markDeleted(id: meal.id, at: Date(timeIntervalSince1970: 300))
+        let tombstone = try XCTUnwrap(mealStore.meal(id: meal.id))
+        try mealStore.markHealthKitSynced(
+            mealID: tombstone.id,
+            revision: tombstone.revision,
+            references: []
+        )
+        let nutritionHealth = FakeNutritionHealthProvider(samples:
+            DietarySampleReference.completeSet(for: tombstone, revision: tombstone.revision + 1)
+            + [
+                .foreign(type: .energy, value: 125),
+                .foreign(type: .protein, value: 5)
+            ]
+        )
+        let coordinator = AppCoordinator(
+            health: FixtureHealthRepository(),
+            store: SwiftDataAppStore(container: container),
+            cache: MemoryDashboardCache(),
+            mealStore: mealStore,
+            nutritionHealth: nutritionHealth,
+            launchArguments: [],
+            selectedDate: { tombstone.mealDate }
+        )
+
+        coordinator.refreshNutrition()
+        await waitUntilNutrition { coordinator.dailyNutrition.values.caloriesBest != 0 }
+
+        XCTAssertTrue(coordinator.meals.isEmpty)
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesBest, 125)
+        XCTAssertEqual(coordinator.dailyNutrition.values.proteinGrams, 5)
+        XCTAssertEqual(coordinator.dailyNutrition.provenance, .healthKitPlusPending)
+    }
+
+    @MainActor
     func testOutOfOrderDietaryReadsCannotOverwriteNewerSnapshot() async throws {
         let container = try AppModelContainer.makeInMemory()
         let nutritionHealth = ControlledDietaryReadProvider(
@@ -793,6 +947,34 @@ final class NutritionTests: XCTestCase {
         valid = Meal.fixture()
         valid.items = Array(repeating: valid.items[0], count: 31)
         XCTAssertThrowsError(try valid.validate())
+    }
+
+    func testVirtualCalorieRangeFirstEditKeepsOnlyUserEnteredText() {
+        XCTAssertNil(
+            CalorieRangeInput.firstEditOverrideValue("650", virtualValue: "650")
+        )
+        XCTAssertEqual(
+            CalorieRangeInput.firstEditValue("550650", replacingVirtualValue: "650"),
+            "550"
+        )
+        XCTAssertEqual(
+            CalorieRangeInput.firstEditValue("650780", replacingVirtualValue: "650"),
+            "780"
+        )
+        XCTAssertEqual(
+            CalorieRangeInput.firstEditValue("6550", replacingVirtualValue: "650"),
+            "5"
+        )
+        XCTAssertEqual(
+            CalorieRangeInput.firstEditValue("550", replacingVirtualValue: "650"),
+            "550"
+        )
+
+        var field = CalorieRangeFieldState()
+        field.beginEditing(virtualValue: "650")
+        XCTAssertEqual(field.overrideValue, "")
+        field.update("550650", virtualValue: "650")
+        XCTAssertEqual(field.overrideValue, "550")
     }
 
     @MainActor
@@ -1865,6 +2047,10 @@ private final class FailingOutcomeMealStore: MealStoring {
 
     func pendingHealthKitMeals() throws -> [Meal] {
         try base.pendingHealthKitMeals()
+    }
+
+    func tombstones() throws -> [Meal] {
+        try base.tombstones()
     }
 
     func markHealthKitSynced(

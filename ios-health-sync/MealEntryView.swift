@@ -5,6 +5,80 @@ struct MealEditorRequest: Identifiable {
     let meal: Meal?
 }
 
+enum CalorieRangeInput {
+    static func firstEditOverrideValue(
+        _ updatedValue: String,
+        virtualValue: String
+    ) -> String? {
+        guard updatedValue != virtualValue else { return nil }
+        return firstEditValue(updatedValue, replacingVirtualValue: virtualValue)
+    }
+
+    static func firstEditValue(
+        _ updatedValue: String,
+        replacingVirtualValue virtualValue: String
+    ) -> String {
+        var virtualIndex = virtualValue.startIndex
+        var insertedValue = ""
+
+        for character in updatedValue {
+            if virtualIndex < virtualValue.endIndex,
+               character == virtualValue[virtualIndex] {
+                virtualValue.formIndex(after: &virtualIndex)
+            } else {
+                insertedValue.append(character)
+            }
+        }
+
+        return virtualIndex == virtualValue.endIndex ? insertedValue : updatedValue
+    }
+}
+
+struct CalorieRangeFieldState {
+    private(set) var overrideValue: String?
+    private var virtualValueToStrip: String?
+
+    init(explicitValue: String? = nil) {
+        overrideValue = explicitValue
+    }
+
+    mutating func beginEditing(virtualValue: String) {
+        guard overrideValue == nil else { return }
+        virtualValueToStrip = virtualValue
+        overrideValue = ""
+    }
+
+    mutating func update(_ updatedValue: String, virtualValue: String) {
+        if let virtualValueToStrip {
+            overrideValue = updatedValue.isEmpty
+                ? ""
+                : CalorieRangeInput.firstEditValue(
+                    updatedValue,
+                    replacingVirtualValue: virtualValueToStrip
+                )
+            if !updatedValue.isEmpty {
+                self.virtualValueToStrip = nil
+            }
+            return
+        }
+
+        guard overrideValue == nil else {
+            overrideValue = updatedValue
+            return
+        }
+        guard let firstEdit = CalorieRangeInput.firstEditOverrideValue(
+            updatedValue,
+            virtualValue: virtualValue
+        ) else {
+            return
+        }
+        overrideValue = firstEdit
+        if updatedValue.isEmpty {
+            virtualValueToStrip = virtualValue
+        }
+    }
+}
+
 struct MealEntryView: View {
     private enum Field: Hashable {
         case name, best, lower, upper, protein, carbohydrate, fat, fibre, note
@@ -19,8 +93,8 @@ struct MealEntryView: View {
     @State private var itemID: UUID
     @State private var name: String
     @State private var bestCalories: String
-    @State private var lowerCaloriesOverride: String?
-    @State private var upperCaloriesOverride: String?
+    @State private var lowerCaloriesInput: CalorieRangeFieldState
+    @State private var upperCaloriesInput: CalorieRangeFieldState
     @State private var protein: String
     @State private var carbohydrate: String
     @State private var fat: String
@@ -38,8 +112,12 @@ struct MealEntryView: View {
         _itemID = State(initialValue: meal?.items.first?.id ?? UUID())
         _name = State(initialValue: meal?.name ?? "")
         _bestCalories = State(initialValue: values.map { String($0.caloriesBest) } ?? "")
-        _lowerCaloriesOverride = State(initialValue: values.map { String($0.caloriesLower) })
-        _upperCaloriesOverride = State(initialValue: values.map { String($0.caloriesUpper) })
+        _lowerCaloriesInput = State(initialValue: CalorieRangeFieldState(
+            explicitValue: values.map { String($0.caloriesLower) }
+        ))
+        _upperCaloriesInput = State(initialValue: CalorieRangeFieldState(
+            explicitValue: values.map { String($0.caloriesUpper) }
+        ))
         _protein = State(initialValue: Self.string(values?.proteinGrams))
         _carbohydrate = State(initialValue: Self.string(values?.carbohydrateGrams))
         _fat = State(initialValue: Self.string(values?.fatGrams))
@@ -79,13 +157,13 @@ struct MealEntryView: View {
             .navigationTitle(originalMeal == nil ? "Manual Entry" : "Edit meal")
             .navigationBarTitleDisplayMode(.inline)
             .onChange(of: focusedField) { _, field in
-                guard let field else { return }
+                guard field != nil else { return }
                 showsValidation = true
-                if field == .lower, lowerCaloriesOverride == nil {
-                    lowerCaloriesOverride = ""
+                if field == .lower {
+                    lowerCaloriesInput.beginEditing(virtualValue: bestCalories)
                 }
-                if field == .upper, upperCaloriesOverride == nil {
-                    upperCaloriesOverride = ""
+                if field == .upper {
+                    upperCaloriesInput.beginEditing(virtualValue: bestCalories)
                 }
             }
             .toolbar {
@@ -106,15 +184,19 @@ struct MealEntryView: View {
 
     private var lowerCaloriesBinding: Binding<String> {
         Binding(
-            get: { lowerCaloriesOverride ?? bestCalories },
-            set: { lowerCaloriesOverride = $0 }
+            get: { lowerCaloriesInput.overrideValue ?? bestCalories },
+            set: { updatedValue in
+                lowerCaloriesInput.update(updatedValue, virtualValue: bestCalories)
+            }
         )
     }
 
     private var upperCaloriesBinding: Binding<String> {
         Binding(
-            get: { upperCaloriesOverride ?? bestCalories },
-            set: { upperCaloriesOverride = $0 }
+            get: { upperCaloriesInput.overrideValue ?? bestCalories },
+            set: { updatedValue in
+                upperCaloriesInput.update(updatedValue, virtualValue: bestCalories)
+            }
         )
     }
 
@@ -136,11 +218,11 @@ struct MealEntryView: View {
     }
 
     private var lowerValue: Int? {
-        nonnegativeInteger(lowerCaloriesOverride ?? bestCalories)
+        nonnegativeInteger(lowerCaloriesInput.overrideValue ?? bestCalories)
     }
 
     private var upperValue: Int? {
-        nonnegativeInteger(upperCaloriesOverride ?? bestCalories)
+        nonnegativeInteger(upperCaloriesInput.overrideValue ?? bestCalories)
     }
 
     private var rangeError: String? {

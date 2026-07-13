@@ -45,6 +45,7 @@ struct DietaryOwnedContribution: Equatable, Sendable {
     let revision: Int
     let values: NutritionValues
     let observedNutrients: Set<DietaryNutrient>
+    let sampleCounts: [DietaryNutrient: Int]
 }
 
 protocol NutritionHealthProviding: Sendable {
@@ -279,6 +280,7 @@ enum DietarySnapshotAggregator {
         var ownedEnergy: [OwnedRevision: Double] = [:]
         var ownedValues: [OwnedRevision: NutritionValues] = [:]
         var observedNutrients: [OwnedRevision: Set<DietaryNutrient>] = [:]
+        var sampleCounts: [OwnedRevision: [DietaryNutrient: Int]] = [:]
 
         for reference in references {
             guard reference.value.isFinite else {
@@ -288,6 +290,7 @@ enum DietarySnapshotAggregator {
             let ownedRevision = ownedRevision(for: reference)
             if let ownedRevision {
                 observedNutrients[ownedRevision, default: []].insert(reference.nutrient)
+                sampleCounts[ownedRevision, default: [:]][reference.nutrient, default: 0] += 1
             }
 
             switch reference.nutrient {
@@ -336,7 +339,8 @@ enum DietarySnapshotAggregator {
                 mealID: ownedRevision.mealID,
                 revision: ownedRevision.revision,
                 values: values,
-                observedNutrients: observedNutrients[ownedRevision, default: []]
+                observedNutrients: observedNutrients[ownedRevision, default: []],
+                sampleCounts: sampleCounts[ownedRevision, default: [:]]
             )
         }
         return DietaryHealthSnapshot(
