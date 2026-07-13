@@ -41,6 +41,10 @@
 		3CE000012C4E000E00000001 /* FuelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CE000022C4E000E00000001 /* FuelView.swift */; };
 		3CF000012C4F000F00000001 /* MealEntryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CF000022C4F000F00000001 /* MealEntryView.swift */; };
 		3D0000012C50001000000001 /* MealHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D0000022C50001000000001 /* MealHistoryView.swift */; };
+		3D1000012C51001100000001 /* MealAnalysisTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D1000022C51001100000001 /* MealAnalysisTests.swift */; };
+		3D1000032C51001100000001 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D1000062C51001100000001 /* KeychainStore.swift */; };
+		3D1000042C51001100000001 /* MealAnalysisDomain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D1000072C51001100000001 /* MealAnalysisDomain.swift */; };
+		3D1000052C51001100000001 /* MealAnalysisClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D1000082C51001100000001 /* MealAnalysisClient.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -82,6 +86,10 @@
 		3CE000022C4E000E00000001 /* FuelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FuelView.swift; sourceTree = "<group>"; };
 		3CF000022C4F000F00000001 /* MealEntryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealEntryView.swift; sourceTree = "<group>"; };
 		3D0000022C50001000000001 /* MealHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealHistoryView.swift; sourceTree = "<group>"; };
+		3D1000022C51001100000001 /* MealAnalysisTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealAnalysisTests.swift; sourceTree = "<group>"; };
+		3D1000062C51001100000001 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
+		3D1000072C51001100000001 /* MealAnalysisDomain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealAnalysisDomain.swift; sourceTree = "<group>"; };
+		3D1000082C51001100000001 /* MealAnalysisClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealAnalysisClient.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -125,6 +133,9 @@
 			isa = PBXGroup;
 			children = (
 				2B1010112C41000100000001 /* HabitHealthSyncApp.swift */,
+				3D1000062C51001100000001 /* KeychainStore.swift */,
+				3D1000072C51001100000001 /* MealAnalysisDomain.swift */,
+				3D1000082C51001100000001 /* MealAnalysisClient.swift */,
 				2B1010122C41000100000001 /* ContentView.swift */,
 				2B1010132C41000100000001 /* HealthKitClient.swift */,
 				2B1010142C41000100000001 /* HealthSummary.swift */,
@@ -162,6 +173,7 @@
 			children = (
 				2B10101C2C41000100000001 /* DashboardDomainTests.swift */,
 				3C9000042C49000900000001 /* NutritionTests.swift */,
+				3D1000022C51001100000001 /* MealAnalysisTests.swift */,
 			);
 			path = HabitHealthSyncTests;
 			sourceTree = "<group>";
@@ -325,6 +337,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				2B1010012C41000100000001 /* HabitHealthSyncApp.swift in Sources */,
+				3D1000032C51001100000001 /* KeychainStore.swift in Sources */,
+				3D1000042C51001100000001 /* MealAnalysisDomain.swift in Sources */,
+				3D1000052C51001100000001 /* MealAnalysisClient.swift in Sources */,
 				2B1010022C41000100000001 /* ContentView.swift in Sources */,
 				2B1010032C41000100000001 /* HealthKitClient.swift in Sources */,
 				2B1010042C41000100000001 /* HealthSummary.swift in Sources */,
@@ -359,6 +374,7 @@
 			files = (
 				2B1010092C41000100000001 /* DashboardDomainTests.swift in Sources */,
 				3C9000022C49000900000001 /* NutritionTests.swift in Sources */,
+				3D1000012C51001100000001 /* MealAnalysisTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -1,0 +1,632 @@
+import XCTest
+@testable import HabitHealthSync
+
+final class MealAnalysisTests: XCTestCase {
+    override func tearDown() {
+        MealAnalysisURLProtocol.reset()
+        super.tearDown()
+    }
+
+    func testSchemaVersionOneDecodesUnknownVersionRequiresUpdateAndRequestIDMustMatch() throws {
+        let decoder = StrictMealResponseDecoder()
+        let estimate = try decoder.decode(validEstimateData(), expectedRequestId: requestId)
+
+        XCTAssertEqual(estimate.schemaVersion, 1)
+        XCTAssertEqual(estimate.requestId, requestId)
+        XCTAssertEqual(estimate.mealName, "Chicken rice")
+        XCTAssertEqual(estimate.confidence, .medium)
+        XCTAssertEqual(estimate.items.count, 2)
+        XCTAssertEqual(Set(estimate.items.map(\.id)).count, 2)
+
+        XCTAssertEqual(
+            captureError {
+                try decoder.decode(
+                    estimateData { $0["schemaVersion"] = 2 },
+                    expectedRequestId: requestId
+                )
+            } as? MealAnalysisError,
+            .updateRequired
+        )
+        XCTAssertEqual(
+            captureError {
+                try decoder.decode(validEstimateData(), expectedRequestId: UUID())
+            } as? MealAnalysisError,
+            .invalidResponse
+        )
+    }
+
+    func testTotalsAreRecomputedFromItemsAndMacroMismatchWarningIsDerived() throws {
+        let decoder = StrictMealResponseDecoder()
+        let estimate = try decoder.decode(validEstimateData(), expectedRequestId: requestId)
+
+        XCTAssertEqual(estimate.nutrition.caloriesLower, 400)
+        XCTAssertEqual(estimate.nutrition.caloriesBest, 500)
+        XCTAssertEqual(estimate.nutrition.caloriesUpper, 600)
+        XCTAssertEqual(estimate.nutrition.proteinGrams, 25)
+        XCTAssertEqual(estimate.nutrition.carbohydrateGrams, 65)
+        XCTAssertEqual(estimate.nutrition.fatGrams, 13)
+        XCTAssertEqual(estimate.nutrition.fibreGrams, 6)
+        XCTAssertFalse(estimate.warnings.contains("macroEnergyMismatch"))
+
+        let mismatch = try decoder.decode(
+            estimateData { object in
+                var items = object["items"] as! [[String: Any]]
+                items[0]["calories"] = ["lower": 900, "best": 1_000, "upper": 1_100]
+                items[0]["proteinGrams"] = 1.0
+                items[0]["carbohydrateGrams"] = 1.0
+                items[0]["fatGrams"] = 1.0
+                object["items"] = [items[0]]
+            },
+            expectedRequestId: requestId
+        )
+        XCTAssertEqual(mismatch.warnings, ["macroEnergyMismatch"])
+    }
+
+    func testSemanticValidationRejectsInvalidBoundsCountsMacrosConfidenceAndClarification() {
+        typealias Mutation = (inout [String: Any]) -> Void
+        let cases: [Mutation] = [
+            { object in
+                var items = object["items"] as! [[String: Any]]
+                items[0]["calories"] = ["lower": 351, "best": 350, "upper": 400]
+                object["items"] = items
+            },
+            { object in
+                var items = object["items"] as! [[String: Any]]
+                items[0]["calories"] = ["lower": 0, "best": 0, "upper": 1]
+                object["items"] = items
+            },
+            { object in
+                var items = object["items"] as! [[String: Any]]
+                items[0]["calories"] = ["lower": 0, "best": 1, "upper": 5_001]
+                object["items"] = items
+            },
+            { $0["items"] = [] },
+            { object in
+                let item = (object["items"] as! [[String: Any]])[0]
+                object["items"] = Array(repeating: item, count: 31)
+            },
+            { object in
+                var items = object["items"] as! [[String: Any]]
+                items[0]["proteinGrams"] = 1_000.1
+                object["items"] = items
+            },
+            { object in
+                var items = object["items"] as! [[String: Any]]
+                items[0]["proteinGrams"] = 600.0
+                items[1]["proteinGrams"] = 600.0
+                object["items"] = items
+            },
+            { $0["confidence"] = "certain" },
+            { object in
+                var clarification = object["clarification"] as! [String: Any]
+                clarification["options"] = ["Only one"]
+                object["clarification"] = clarification
+            },
+            { object in
+                var clarification = object["clarification"] as! [String: Any]
+                clarification["options"] = ["1", "2", "3", "4", "5"]
+                object["clarification"] = clarification
+            },
+            { object in
+                var totals = object["totals"] as! [String: Any]
+                totals["calories"] = ["lower": 0, "best": 10_001, "upper": 10_001]
+                object["totals"] = totals
+            },
+            { $0["mealName"] = "" }
+        ]
+
+        for (index, mutation) in cases.enumerated() {
+            let error = captureError {
+                try StrictMealResponseDecoder().decode(
+                    estimateData(mutation),
+                    expectedRequestId: requestId
+                )
+            }
+            XCTAssertEqual(error as? MealAnalysisError, .invalidResponse, "case \(index)")
+        }
+    }
+
+    func testUnknownKeysAreRejectedAtEveryObjectLevelBeforeDecoding() {
+        typealias Mutation = (inout [String: Any]) -> Void
+        let cases: [Mutation] = [
+            { $0["extraEnvelope"] = true },
+            { object in
+                var items = object["items"] as! [[String: Any]]
+                items[0]["extraItem"] = true
+                object["items"] = items
+            },
+            { object in
+                var items = object["items"] as! [[String: Any]]
+                var calories = items[0]["calories"] as! [String: Any]
+                calories["extraRange"] = 1
+                items[0]["calories"] = calories
+                object["items"] = items
+            },
+            { object in
+                var clarification = object["clarification"] as! [String: Any]
+                clarification["extraClarification"] = true
+                object["clarification"] = clarification
+            }
+        ]
+
+        for (index, mutation) in cases.enumerated() {
+            let error = captureError {
+                try StrictMealResponseDecoder().decode(
+                    estimateData(mutation),
+                    expectedRequestId: requestId
+                )
+            }
+            XCTAssertEqual(error as? MealAnalysisError, .invalidResponse, "case \(index)")
+        }
+    }
+
+    func testReviewedMealConversionPreservesLocalItemIDsAndScalarNutrition() throws {
+        let estimate = try StrictMealResponseDecoder().decode(
+            validEstimateData(),
+            expectedRequestId: requestId
+        )
+        let capturedAt = Date(timeIntervalSince1970: 1_784_000_000)
+        let mealID = UUID()
+
+        let meal = estimate.reviewedMeal(
+            id: mealID,
+            capturedAt: capturedAt,
+            mealDate: "2026-07-10",
+            note: "Less rice",
+            clarificationAnswer: "Standard plate",
+            updatedAt: capturedAt
+        )
+
+        XCTAssertEqual(meal.id, mealID)
+        XCTAssertEqual(meal.source, .aiPhoto)
+        XCTAssertEqual(meal.status, .confirmed)
+        XCTAssertEqual(meal.nutrition.caloriesBest, 500)
+        XCTAssertEqual(meal.items.map(\.id), estimate.items.map(\.id))
+        XCTAssertEqual(meal.items[0].nutrition.proteinGrams, estimate.items[0].nutrition.proteinGrams)
+        XCTAssertEqual(meal.items[0].unit, estimate.items[0].portionDescription)
+    }
+
+    func testEstimateTypesAreCodableForPendingDraftPersistence() throws {
+        let estimate = try StrictMealResponseDecoder().decode(
+            validEstimateData(),
+            expectedRequestId: requestId
+        )
+
+        let confidence: EstimateConfidence = estimate.confidence
+        let firstItem: EstimatedMealItem = estimate.items[0]
+        let clarification: MealClarification? = estimate.clarification
+        let encoded = try JSONEncoder().encode(estimate)
+        let decoded = try JSONDecoder().decode(MealEstimate.self, from: encoded)
+
+        XCTAssertEqual(confidence, .medium)
+        XCTAssertEqual(firstItem.id, estimate.items[0].id)
+        XCTAssertNil(clarification?.selectedAnswer)
+        XCTAssertEqual(decoded, estimate)
+    }
+
+    func testConfigurationUsesFixedKeychainCoordinatesAndUTF8TokenWrapper() throws {
+        let keychain = RecordingKeychainStore()
+        let configuration = MealAnalysisConfiguration(
+            endpoint: URL(string: "https://example.test/api/meal-estimate")!,
+            keychain: keychain
+        )
+        let token = UUID().uuidString
+
+        try configuration.saveToken(token)
+        XCTAssertEqual(try configuration.token(), token)
+        XCTAssertEqual(keychain.lastService, "com.local.HabitHealthSync")
+        XCTAssertEqual(keychain.lastAccount, "meal-proxy-token")
+
+        try configuration.deleteToken()
+        XCTAssertEqual(captureError { try configuration.token() } as? MealAnalysisError, .accessTokenMissing)
+    }
+
+    func testProductionEndpointRequiresHTTPSButInjectedURLProtocolAllowsHTTP() {
+        let keychain = RecordingKeychainStore(token: UUID().uuidString)
+        let insecure = MealAnalysisConfiguration(
+            endpoint: URL(string: "http://example.test/api/meal-estimate")!,
+            keychain: keychain
+        )
+
+        XCTAssertEqual(
+            captureError { try URLSessionMealAnalysisClient(configuration: insecure) } as? MealAnalysisError,
+            .invalidEndpoint
+        )
+        XCTAssertNoThrow(
+            try URLSessionMealAnalysisClient(
+                configuration: insecure,
+                urlProtocolClass: MealAnalysisURLProtocol.self
+            )
+        )
+    }
+
+    func testTokenLoadsOnlyForRequestAndMultipartContainsOneJPEGAndFiveTextFields() async throws {
+        let token = UUID().uuidString
+        let keychain = RecordingKeychainStore(token: token)
+        let capturedRequest = LockedBox<URLRequest?>(nil)
+        MealAnalysisURLProtocol.install { request in
+            capturedRequest.withValue { $0 = request }
+            return successStub()
+        }
+        let client = try testClient(keychain: keychain)
+        XCTAssertEqual(keychain.readCount, 0)
+
+        _ = try await client.analyze(validRequest(note: nil))
+
+        XCTAssertEqual(keychain.readCount, 1)
+        let request = try XCTUnwrap(capturedRequest.value)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(token)")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+        XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalAndRemoteCacheData)
+        XCTAssertFalse(UserDefaults.standard.dictionaryRepresentation().values.contains {
+            ($0 as? String) == token
+        })
+
+        let body = try request.bodyData()
+        let bodyText = String(decoding: body, as: UTF8.self)
+        let names = multipartNames(in: bodyText)
+        XCTAssertEqual(names.filter { $0 == "image" }.count, 1)
+        XCTAssertEqual(Set(names.filter { $0 != "image" }), Set([
+            "note", "locale", "timeZone", "mealTimestamp", "requestId"
+        ]))
+        XCTAssertEqual(names.count, 6)
+        XCTAssertEqual(body.occurrenceCount(of: jpegData), 1)
+        XCTAssertEqual(bodyText.components(separatedBy: "Content-Type: image/jpeg").count - 1, 1)
+        XCTAssertTrue(bodyText.contains("name=\"note\"\r\n\r\n\r\n--"))
+        XCTAssertTrue(bodyText.contains("2026-07-10T12:30:00.000+08:00"))
+    }
+
+    func testHTTPAndTransportFailuresMapToTypedUserFacingErrors() async throws {
+        let keychain = RecordingKeychainStore(token: UUID().uuidString)
+        let client = try testClient(keychain: keychain)
+        let statusCases: [(Int, [String: String], MealAnalysisError)] = [
+            (401, [:], .authenticationRequired),
+            (413, [:], .requestTooLarge),
+            (429, ["Retry-After": "17"], .rateLimited(retryAfterSeconds: 17)),
+            (422, [:], .analysisRefused),
+            (504, [:], .timedOut),
+            (503, [:], .unavailable)
+        ]
+
+        for (status, headers, expected) in statusCases {
+            MealAnalysisURLProtocol.install { _ in
+                errorStub(status: status, headers: headers)
+            }
+            let error = await captureAsyncError { try await client.analyze(validRequest()) }
+            XCTAssertEqual(error as? MealAnalysisError, expected, "status \(status)")
+        }
+
+        for (transport, expected) in [
+            (URLError.Code.timedOut, MealAnalysisError.timedOut),
+            (.notConnectedToInternet, .unavailable)
+        ] {
+            MealAnalysisURLProtocol.install { _ in throw URLError(transport) }
+            let error = await captureAsyncError { try await client.analyze(validRequest()) }
+            XCTAssertEqual(error as? MealAnalysisError, expected, "transport \(transport)")
+        }
+    }
+
+    func testMalformedOrNonJSONSuccessResponseIsInvalid() async throws {
+        let client = try testClient(keychain: RecordingKeychainStore(token: UUID().uuidString))
+        let cases: [(Data, String)] = [
+            (Data("{not-json".utf8), "application/json"),
+            (validEstimateData(), "text/plain")
+        ]
+
+        for (data, contentType) in cases {
+            MealAnalysisURLProtocol.install { request in
+                MealAnalysisURLProtocol.Stub(
+                    response: HTTPURLResponse(
+                        url: request.url!,
+                        statusCode: 200,
+                        httpVersion: nil,
+                        headerFields: ["Content-Type": contentType]
+                    )!,
+                    data: data
+                )
+            }
+            let error = await captureAsyncError { try await client.analyze(validRequest()) }
+            XCTAssertEqual(error as? MealAnalysisError, .invalidResponse)
+        }
+    }
+
+    func testActorRejectsSecondCallWhileFirstIsInFlightAndReleasesBoundaryAfterward() async throws {
+        let started = expectation(description: "first request started")
+        let release = DispatchSemaphore(value: 0)
+        MealAnalysisURLProtocol.install { _ in
+            started.fulfill()
+            guard release.wait(timeout: .now() + 5) == .success else {
+                throw URLError(.timedOut)
+            }
+            return successStub()
+        }
+        let keychain = RecordingKeychainStore(token: UUID().uuidString)
+        let client = try testClient(keychain: keychain)
+        let first = Task { try await client.analyze(validRequest()) }
+        await fulfillment(of: [started], timeout: 2)
+
+        let secondError = await captureAsyncError { try await client.analyze(validRequest()) }
+        XCTAssertEqual(secondError as? MealAnalysisError, .analysisAlreadyRunning)
+        XCTAssertEqual(keychain.readCount, 1)
+
+        release.signal()
+        _ = try await first.value
+
+        MealAnalysisURLProtocol.install { _ in successStub() }
+        _ = try await client.analyze(validRequest())
+        XCTAssertEqual(keychain.readCount, 2)
+    }
+
+    func testMealClientSourcesContainNoUserDefaultsPersistence() throws {
+        let iosDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        for filename in ["KeychainStore.swift", "MealAnalysisClient.swift"] {
+            let source = try String(contentsOf: iosDirectory.appendingPathComponent(filename), encoding: .utf8)
+            XCTAssertFalse(source.contains("UserDefaults"), filename)
+        }
+    }
+}
+
+private let requestId = UUID(uuidString: "12345678-1234-4123-8123-123456789abc")!
+private let jpegData = Data([0xff, 0xd8, 0xff, 0xe0, 0x01, 0x02, 0xff, 0xd9])
+
+private func validRequest(note: String? = "Less rice") -> MealAnalysisRequest {
+    MealAnalysisRequest(
+        requestId: requestId,
+        jpegData: jpegData,
+        note: note,
+        locale: "en-SG",
+        timeZone: "Asia/Singapore",
+        mealTimestamp: ISO8601DateFormatter().date(from: "2026-07-10T04:30:00Z")!
+    )
+}
+
+private func validEstimateData() -> Data {
+    estimateData { _ in }
+}
+
+private func estimateData(_ mutate: (inout [String: Any]) -> Void) -> Data {
+    var object: [String: Any] = [
+        "schemaVersion": 1,
+        "requestId": requestId.uuidString.lowercased(),
+        "mealName": "Chicken rice",
+        "items": [
+            [
+                "name": "Chicken rice",
+                "portionDescription": "one plate",
+                "calories": ["lower": 300, "best": 350, "upper": 400],
+                "proteinGrams": 20.0,
+                "carbohydrateGrams": 45.0,
+                "fatGrams": 10.0,
+                "fibreGrams": 4.0,
+                "assumptions": ["Skin partly eaten"]
+            ],
+            [
+                "name": "Cucumber",
+                "portionDescription": "small side",
+                "calories": ["lower": 100, "best": 150, "upper": 200],
+                "proteinGrams": 5.0,
+                "carbohydrateGrams": 20.0,
+                "fatGrams": 3.0,
+                "fibreGrams": 2.0,
+                "assumptions": []
+            ]
+        ],
+        "totals": [
+            "calories": ["lower": 1, "best": 1, "upper": 1],
+            "proteinGrams": 0.0,
+            "carbohydrateGrams": 0.0,
+            "fatGrams": 0.0,
+            "fibreGrams": 0.0
+        ],
+        "confidence": "medium",
+        "confidenceReasons": ["Portion is visible"],
+        "assumptions": ["Standard preparation"],
+        "clarification": [
+            "question": "How much rice?",
+            "impactDescription": "Rice changes calories most.",
+            "options": ["Half plate", "Standard plate"]
+        ],
+        "warnings": []
+    ]
+    mutate(&object)
+    return try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+}
+
+private func captureError<T>(_ operation: () throws -> T) -> Error? {
+    do {
+        _ = try operation()
+        return nil
+    } catch {
+        return error
+    }
+}
+
+private func captureAsyncError<T>(_ operation: () async throws -> T) async -> Error? {
+    do {
+        _ = try await operation()
+        return nil
+    } catch {
+        return error
+    }
+}
+
+private func testClient(keychain: RecordingKeychainStore) throws -> URLSessionMealAnalysisClient {
+    try URLSessionMealAnalysisClient(
+        configuration: MealAnalysisConfiguration(
+            endpoint: URL(string: "http://example.test/api/meal-estimate")!,
+            keychain: keychain
+        ),
+        urlProtocolClass: MealAnalysisURLProtocol.self
+    )
+}
+
+private func successStub() -> MealAnalysisURLProtocol.Stub {
+    MealAnalysisURLProtocol.Stub(
+        response: HTTPURLResponse(
+            url: URL(string: "http://example.test/api/meal-estimate")!,
+            statusCode: 200,
+            httpVersion: nil,
+            headerFields: ["Content-Type": "application/json; charset=utf-8"]
+        )!,
+        data: validEstimateData()
+    )
+}
+
+private func errorStub(status: Int, headers: [String: String]) -> MealAnalysisURLProtocol.Stub {
+    var fields = headers
+    fields["Content-Type"] = "application/json; charset=utf-8"
+    return MealAnalysisURLProtocol.Stub(
+        response: HTTPURLResponse(
+            url: URL(string: "http://example.test/api/meal-estimate")!,
+            statusCode: status,
+            httpVersion: nil,
+            headerFields: fields
+        )!,
+        data: Data(#"{"schemaVersion":1,"error":{"code":"TEST","message":"Test error"}}"#.utf8)
+    )
+}
+
+private func multipartNames(in body: String) -> [String] {
+    let expression = try! NSRegularExpression(pattern: #";\s+name="([^"]+)""#)
+    let range = NSRange(body.startIndex..., in: body)
+    return expression.matches(in: body, range: range).compactMap { match in
+        guard let range = Range(match.range(at: 1), in: body) else { return nil }
+        return String(body[range])
+    }
+}
+
+private extension Data {
+    func occurrenceCount(of needle: Data) -> Int {
+        guard !needle.isEmpty, count >= needle.count else { return 0 }
+        var count = 0
+        var searchStart = startIndex
+        while searchStart < endIndex,
+              let range = range(of: needle, options: [], in: searchStart..<endIndex) {
+            count += 1
+            searchStart = range.upperBound
+        }
+        return count
+    }
+}
+
+private extension URLRequest {
+    func bodyData() throws -> Data {
+        if let httpBody { return httpBody }
+        let stream = try XCTUnwrap(httpBodyStream)
+        stream.open()
+        defer { stream.close() }
+
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4_096)
+        while true {
+            let byteCount = stream.read(&buffer, maxLength: buffer.count)
+            if byteCount > 0 {
+                data.append(contentsOf: buffer.prefix(byteCount))
+            } else if byteCount == 0 {
+                return data
+            } else {
+                throw stream.streamError ?? URLError(.cannotDecodeRawData)
+            }
+        }
+    }
+}
+
+private final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedValue: Value
+
+    init(_ value: Value) {
+        storedValue = value
+    }
+
+    var value: Value {
+        lock.withLock { storedValue }
+    }
+
+    func withValue(_ body: (inout Value) -> Void) {
+        lock.withLock { body(&storedValue) }
+    }
+}
+
+private final class RecordingKeychainStore: KeychainStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedData: Data?
+    private var storedReadCount = 0
+    private var storedService: String?
+    private var storedAccount: String?
+
+    init(token: String? = nil) {
+        storedData = token?.data(using: .utf8)
+    }
+
+    var readCount: Int { lock.withLock { storedReadCount } }
+    var lastService: String? { lock.withLock { storedService } }
+    var lastAccount: String? { lock.withLock { storedAccount } }
+
+    func data(service: String, account: String) throws -> Data? {
+        lock.withLock {
+            storedReadCount += 1
+            storedService = service
+            storedAccount = account
+            return storedData
+        }
+    }
+
+    func set(_ data: Data, service: String, account: String) throws {
+        lock.withLock {
+            storedData = data
+            storedService = service
+            storedAccount = account
+        }
+    }
+
+    func delete(service: String, account: String) throws {
+        lock.withLock {
+            storedData = nil
+            storedService = service
+            storedAccount = account
+        }
+    }
+}
+
+private final class MealAnalysisURLProtocol: URLProtocol, @unchecked Sendable {
+    struct Stub {
+        let response: HTTPURLResponse
+        let data: Data
+    }
+
+    typealias Handler = (URLRequest) throws -> Stub
+
+    private static let lock = NSLock()
+    private static var storedHandler: Handler?
+
+    static func install(_ handler: @escaping Handler) {
+        lock.withLock { storedHandler = handler }
+    }
+
+    static func reset() {
+        lock.withLock { storedHandler = nil }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let handler = Self.lock.withLock { Self.storedHandler }
+        guard let handler else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        do {
+            let stub = try handler(request)
+            client?.urlProtocol(self, didReceive: stub.response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: stub.data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+}

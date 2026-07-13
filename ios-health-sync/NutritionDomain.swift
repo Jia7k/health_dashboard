@@ -49,6 +49,49 @@ struct Meal: Identifiable, Codable, Equatable, Sendable {
     var deletedAt: Date?
 }
 
+extension MealEstimate {
+    func reviewedMeal(
+        id: UUID,
+        capturedAt: Date,
+        mealDate: String,
+        note: String?,
+        clarificationAnswer: String?,
+        updatedAt: Date
+    ) -> Meal {
+        Meal(
+            id: id,
+            capturedAt: capturedAt,
+            mealDate: mealDate,
+            name: mealName,
+            note: note,
+            source: .aiPhoto,
+            status: .confirmed,
+            nutrition: nutrition,
+            confidence: confidence.rawValue,
+            assumptions: assumptions,
+            clarificationAnswer: clarificationAnswer,
+            items: items.map { item in
+                MealItem(
+                    id: item.id,
+                    name: item.name,
+                    amount: 1,
+                    unit: item.portionDescription,
+                    nutrition: item.nutrition,
+                    uncertaintyNote: item.assumptions.isEmpty
+                        ? nil
+                        : item.assumptions.joined(separator: "; ")
+                )
+            },
+            revision: 1,
+            lastReconciledRevision: nil,
+            healthKitSampleIDs: [],
+            lastHealthKitError: nil,
+            updatedAt: updatedAt,
+            deletedAt: nil
+        )
+    }
+}
+
 struct DailyNutrition: Equatable, Sendable {
     let values: NutritionValues
     let provenance: NutritionProvenance
