@@ -2,17 +2,21 @@
 
 ## Status
 
-`NEEDS_CONTEXT`: the complete automated matrix, contract-gap review, documentation, signed device build, and in-place install are complete. The installed app could not be launched because the iPhone locked, so no physical app or Health observation is claimed and the Plan 2 completion gate remains closed.
+`COMPLETE`: the automated Plan 2 matrix, documentation, HealthKit revision fix, signed-device positive lifecycle, denied-write recovery, cleanup, final harness-free build, in-place install, and normal launch are complete.
 
-Base and branch:
+The user explicitly waived the separate physical dietary read-denial toggle. That one state was not physically observed and is not claimed below. The deterministic suite still proves unavailable dietary reads use `App meals` and never fabricate `permission denied` or a zero Health total. This waiver does not erase that deterministic coverage. No required user interaction or cleanup remains.
+
+Base, branch, and commits:
 
 - Base: `1ee4eea29964afc49281b5679d002288919331c1`
 - Branch: `codex/native-ios-health-app`
-- Documentation commit: `26fdf16 docs: finish HealthKit nutrition tracking`
+- Documentation: `26fdf16 docs: finish HealthKit nutrition tracking`
+- Initial Task 7 report: `5947281 docs: report native iOS plan 2 task 7`
+- Physical-device revision fix: `2c1bcf6 fix: parse HealthKit meal revisions on device`
 
-## Automated Matrix
+## Fresh Post-Fix Matrix
 
-All native commands used iPhone 17 Pro simulator `E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1`, iOS 26.5 (`23F77`).
+All native tests used iPhone 17 Pro simulator `E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1`, iOS 26.5 (`23F77`). These results supersede the earlier pre-fix matrix as the final automated gate.
 
 ### Repository Tests
 
@@ -20,153 +24,210 @@ All native commands used iPhone 17 Pro simulator `E7692C45-0DD5-4FDA-BCF3-8B3DC2
 npm test
 ```
 
-- First sandboxed attempt: exit 1; 187 passed and 44 failed because the sandbox denied every required `127.0.0.1` listener with `listen EPERM`. This was an execution-environment failure, not a product assertion failure.
-- One elevated retry: 231 passed, 0 failed, 0 skipped, exit 0.
-- Post-document rerun: 231 passed, 0 failed, 0 skipped, exit 0.
-- Final successful runs emitted no warnings.
+Result: 231 passed, 0 failed, 0 skipped, exit 0.
 
-### Full Unit Target
+### Full Native Unit Target
 
 ```sh
-xcodebuild test -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncTask7Units-20260714-0310 -resultBundlePath /private/tmp/HabitHealthSyncTask7Units-20260714-0310.xcresult -only-testing:HabitHealthSyncTests
+xcodebuild test -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncTask7PostFixUnits-20260714-0415 -resultBundlePath /private/tmp/HabitHealthSyncTask7PostFixUnits-20260714-0415.xcresult -only-testing:HabitHealthSyncTests
 ```
 
-Result: 156 passed, 0 failed, 0 skipped, exit 0. This comprises 77 `DashboardDomainTests` and all 79 `NutritionTests`. The xcresult reports 0 errors, 0 warnings, and 0 analyzer warnings.
+Result: 156 passed, 0 failed, 0 skipped, exit 0. The xcresult reports 0 errors, 0 warnings, and 0 analyzer warnings.
 
-Result bundle: `/private/tmp/HabitHealthSyncTask7Units-20260714-0310.xcresult`
+Result bundle: `/private/tmp/HabitHealthSyncTask7PostFixUnits-20260714-0415.xcresult`
 
-### Every UI Selector
-
-The UI target contains exactly 30 selectors. They were run in two bounded class groups, and neither bundle contains a skip.
+### Full Native UI Target
 
 ```sh
-xcodebuild test -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncTask7DashboardUI-20260714-0311 -resultBundlePath /private/tmp/HabitHealthSyncTask7DashboardUI-20260714-0311.xcresult -only-testing:HabitHealthSyncUITests/DashboardSmokeTests
+xcodebuild test -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncTask7PostFixUI-20260714-0417 -resultBundlePath /private/tmp/HabitHealthSyncTask7PostFixUI-20260714-0417.xcresult -only-testing:HabitHealthSyncUITests
 ```
 
-Result: all 19 `DashboardSmokeTests` passed, 0 failed, 0 skipped, exit 0. The xcresult reports 0 errors/warnings. The console emitted 22 paired `DebuggerVersionStore.StoreError` / `no debugger version` launch diagnostics; the command was polled through its final result and no diagnostic became an xcresult warning.
+Result: all 30 UI selectors passed, 0 failed, 0 skipped, exit 0. The xcresult reports 0 errors, 0 warnings, and 0 analyzer warnings.
 
-```sh
-xcodebuild test -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncTask7NutritionUI-20260714-0315 -resultBundlePath /private/tmp/HabitHealthSyncTask7NutritionUI-20260714-0315.xcresult -only-testing:HabitHealthSyncUITests/NutritionSmokeTests
-```
-
-Result: all 11 `NutritionSmokeTests` passed, 0 failed, 0 skipped, exit 0. The xcresult reports 0 errors/warnings. The console emitted 14 paired debugger-store/no-version launch diagnostics; the final xcresult passed.
-
-Result bundles:
-
-- `/private/tmp/HabitHealthSyncTask7DashboardUI-20260714-0311.xcresult`
-- `/private/tmp/HabitHealthSyncTask7NutritionUI-20260714-0315.xcresult`
+Result bundle: `/private/tmp/HabitHealthSyncTask7PostFixUI-20260714-0417.xcresult`
 
 ### Compile Gates
 
 ```sh
-xcodebuild build-for-testing -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncTask7BuildForTesting-20260714-0322 -resultBundlePath /private/tmp/HabitHealthSyncTask7BuildForTesting-20260714-0322.xcresult
+xcodebuild build-for-testing -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncTask7PostFixBuildForTesting-20260714-0428 -resultBundlePath /private/tmp/HabitHealthSyncTask7PostFixBuildForTesting-20260714-0428.xcresult
 ```
 
-Result: succeeded, exit 0, 0 errors/warnings/analyzer warnings. Bundle: `/private/tmp/HabitHealthSyncTask7BuildForTesting-20260714-0322.xcresult`.
+Result: succeeded, exit 0, with 0 errors, 0 warnings, and 0 analyzer warnings.
 
 ```sh
-xcodebuild build -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath /private/tmp/HabitHealthSyncTask7StrictDevice-20260714-0323 -resultBundlePath /private/tmp/HabitHealthSyncTask7StrictDevice-20260714-0323.xcresult CODE_SIGNING_ALLOWED=NO SWIFT_STRICT_CONCURRENCY=complete
+xcodebuild build -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath /private/tmp/HabitHealthSyncTask7PostFixStrictDevice-20260714-0429 -resultBundlePath /private/tmp/HabitHealthSyncTask7PostFixStrictDevice-20260714-0429.xcresult CODE_SIGNING_ALLOWED=NO SWIFT_STRICT_CONCURRENCY=complete
 ```
 
-Result: succeeded, exit 0, 0 errors/warnings/analyzer warnings. Bundle: `/private/tmp/HabitHealthSyncTask7StrictDevice-20260714-0323.xcresult`.
+Result: succeeded, exit 0, with 0 errors, 0 warnings, and 0 analyzer warnings.
 
-### Static Gates
+Result bundles:
 
-```sh
-plutil -lint ios-health-sync/Info.plist ios-health-sync/HabitHealthSync.entitlements ios-health-sync/HabitHealthSync.xcodeproj/project.pbxproj
-git diff --check
-```
+- `/private/tmp/HabitHealthSyncTask7PostFixBuildForTesting-20260714-0428.xcresult`
+- `/private/tmp/HabitHealthSyncTask7PostFixStrictDevice-20260714-0429.xcresult`
 
-Result: all three plist/project inputs reported `OK`; `git diff --check` passed before and after documentation edits.
+## Earlier Task 7 Matrix Evidence
 
-Environment retries outside the matrix: initial sandboxed CoreSimulator discovery and `xcresulttool` reads were denied access to developer services/caches, then each succeeded once with the required scoped access. No test command was called successful until its exit code and xcresult summary were available.
+The earlier evidence remains valid historical coverage and is retained here rather than rewritten as post-fix evidence.
 
-## Nutrition Test Gap Review
+- `npm test`: the first sandboxed attempt had 187 passes and 44 `listen EPERM` failures because loopback listeners were denied. One scoped retry passed 231/231, and the post-document rerun also passed 231/231.
+- Full `HabitHealthSyncTests`: 156 passed, 0 failed/skipped in `/private/tmp/HabitHealthSyncTask7Units-20260714-0310.xcresult`, with 0 xcresult warnings/errors.
+- Bounded UI classes: 19/19 `DashboardSmokeTests` passed in `/private/tmp/HabitHealthSyncTask7DashboardUI-20260714-0311.xcresult`; 11/11 `NutritionSmokeTests` passed in `/private/tmp/HabitHealthSyncTask7NutritionUI-20260714-0315.xcresult`. Both had 0 failures/skips and 0 xcresult warnings/errors.
+- The UI consoles emitted recurring `DebuggerVersionStore.StoreError` / `no debugger version` launch diagnostics. Every command was polled through exit 0 and a passing xcresult; none became an xcresult warning.
+- Build-for-testing passed with 0 diagnostics in `/private/tmp/HabitHealthSyncTask7BuildForTesting-20260714-0322.xcresult`.
+- The strict unsigned device build passed with 0 diagnostics in `/private/tmp/HabitHealthSyncTask7StrictDevice-20260714-0323.xcresult`.
+- `plutil -lint` reported `OK` for `Info.plist`, the entitlements, and `project.pbxproj`; `git diff --check` passed.
 
-No Task 7 contract gap justified a new test or live HealthKit XCTest. The existing 79 deterministic `NutritionTests` cover:
-
-- exact source/meal UUID/positive-integer revision ownership parsing;
-- one complete current set, partial/duplicate current-set repair, stale revision replacement, and ambiguous-write retry;
-- immediate local confirm/edit/delete presentation and persistent SwiftData relaunch;
-- same-UUID edit revision advancement and exact owned-sample deletion;
-- durable tombstone suppression, failed cleanup retry, and outcome-save recovery;
-- failed writes leaving visible retryable local meals;
-- `App meals`, `Health`, and `Health + pending` aggregation without invented data;
-- manual Best/range/macro boundaries, ordinary local-day intervals, and the optional user-only goal.
-
-The UI fixtures cover the corresponding visible workflows without live Health access. A real-device XCTest would add accidental execution and cleanup risk without improving these deterministic contracts, so `NutritionTests.swift` was intentionally not changed.
+No test command was called successful until its exit code and final xcresult were available.
 
 ## Documentation
 
-Updated `README.md` and `ios-health-sync/README.md` to remove stale read-only/Meal-unavailable claims and document all five dietary permissions, local SwiftData/offline ownership, exact metadata and revision rules, entry bounds, macro/date validation, honest provenance, idempotent reconciliation/tombstones, optional goal, permission recovery/read limitations, other-app data limitations, and general-wellness language.
+`README.md` and `ios-health-sync/README.md` remove the stale read-only/Meal-unavailable claims and document:
 
-## Signed Device Preparation
+- dietary energy, protein, carbohydrates, total fat, and fibre permissions;
+- local SwiftData ownership and offline confirmation;
+- exact app-source, meal UUID, positive revision, and owned-only deletion rules;
+- Best `1...10,000`, nonnegative ordered ranges including Upper 12,000, and finite macro validation;
+- ordinary local meal dates with no sleep-day 08:00 shift;
+- honest `App meals`, `Health`, and `Health + pending` provenance and other-app read limitations;
+- idempotent confirmation/retry/edit/delete, durable tombstones, and failure recovery;
+- the optional user-only `500...10,000` goal with no inferred recommendation; and
+- partial/denied permission recovery plus general-wellness, non-diagnostic language.
 
-Discovery confirmed:
+Documentation commit: `26fdf16 docs: finish HealthKit nutrition tracking`.
 
-- Xcode destination `00008140-000675041E98801C`: iPhone 16 Pro, iOS 26.5.2 (`23F84`).
-- CoreDevice `A014A795-92D8-544F-9518-0DF337F6A540`: `available (paired)`.
+## Physical Bug, TDD, And Review
 
-Signed build:
+### Initial Positive-Lifecycle Failure
+
+The first physical create exposed a real device-only metadata bridge difference. The app wrote a custom integer meal revision, but iOS 26.5.2 HealthKit returned it as `__NSCFNumber` with Objective-C type `d`. Device diagnostics recorded integral revision values 1 and 2 with `objcType=d`.
+
+The old parser accepted signed/unsigned integer Objective-C encodings only. It therefore treated those app-owned revision values as invalid. Reconciliation could no longer recognize the complete current set, and cleanup refused to delete references with an untrusted revision. That refusal was the safe outcome: stranded app-owned samples remained for recovery instead of broadening deletion or touching another source.
+
+### RED And Fix
+
+Before production code changed, `testNutritionMetadataAcceptsOnlyPositiveIntegerRevisions` was extended with an integral-double `NSNumber`; it failed because revision `2.0` returned `nil`.
+
+Commit `2c1bcf6` updates `NutritionMetadata.revisionValue(from:)` to accept `f`/`d` values only when they are:
+
+- finite;
+- at least 1;
+- exactly integral; and
+- exactly convertible to `Int`.
+
+The parser continues to reject booleans, fractions, zero, negatives, NaN, infinity, and values outside `Int`. Integer encodings retain their prior exact behavior, including large valid 64-bit integer revisions.
+
+Focused GREEN covered integral double acceptance plus malformed and out-of-range rejection: 3 passed, 0 failed/skipped. An independent review of only `NutritionHealthKit.swift` and `NutritionTests.swift` approved the change with no findings. The review rerun is preserved at `/private/tmp/HabitHealthSyncMetadataReview-20260714.xcresult` and reports 3/3 with 0 warnings/errors/analyzer warnings.
+
+No permanent live-device integration XCTest was added. The temporary physical diagnostics and acceptance harness were removed before the final clean build, and no harness file or launch branch remains in tracked source.
+
+## Signed Device And Final Install
+
+Device identity:
+
+- Xcode destination `00008140-000675041E98801C`
+- CoreDevice identifier `A014A795-92D8-544F-9518-0DF337F6A540`
+- iPhone 16 Pro, iOS 26.5.2 (`23F84`)
+- Bundle identifier `com.local.HabitHealthSync`
+- Existing signing team `C49CJS5VQ2`
+
+The initial signed build and in-place install succeeded at `/private/tmp/HabitHealthSyncTask7SignedDevice-20260714-0328.xcresult`. Subsequent acceptance launches and the final normal launch succeeded.
+
+After the fix and removal of all diagnostics/harness code, a fresh signed device build ran:
 
 ```sh
-xcodebuild build -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS,id=00008140-000675041E98801C' -derivedDataPath /private/tmp/HabitHealthSyncTask7SignedDevice-20260714-0328 -resultBundlePath /private/tmp/HabitHealthSyncTask7SignedDevice-20260714-0328.xcresult
+xcodebuild build -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS,id=00008140-000675041E98801C' -derivedDataPath /private/tmp/HabitHealthSyncTask7FinalClean-20260714-0510 -resultBundlePath /private/tmp/HabitHealthSyncTask7FinalClean-20260714-0510.xcresult
 ```
 
-Result: succeeded, exit 0, 0 errors/warnings. The product is signed as bundle `com.local.HabitHealthSync`, team `C49CJS5VQ2`. Bundle: `/private/tmp/HabitHealthSyncTask7SignedDevice-20260714-0328.xcresult`.
+Result: succeeded for iPhone 16 Pro, with 0 errors, 0 warnings, and 0 analyzer warnings.
 
-Upgrade install:
+The final signed app was installed in place without uninstalling or deleting its container. CoreDevice reported the same database UUID, `496598B8-7A45-4353-9EE0-887E9D32C890`, preserving the existing app database/container identity.
 
-```sh
-xcrun devicectl device install app --device A014A795-92D8-544F-9518-0DF337F6A540 /private/tmp/HabitHealthSyncTask7SignedDevice-20260714-0328/Build/Products/Debug-iphoneos/HabitHealthSync.app
-```
-
-Result: exit 0; CoreDevice reported `App installed` for `com.local.HabitHealthSync`. No uninstall or container operation was run.
-
-Launch attempt:
+Final normal launch, with no fixture or acceptance arguments:
 
 ```sh
 xcrun devicectl device process launch --device A014A795-92D8-544F-9518-0DF337F6A540 --terminate-existing com.local.HabitHealthSync
 ```
 
-Result: exit 1. SpringBoard denied launch because the device was locked (`FBSOpenApplicationErrorDomain`, `Locked`). This is the only launch attempt; no permission state was inferred.
+Result: exit 0.
+
+Final clean build bundle: `/private/tmp/HabitHealthSyncTask7FinalClean-20260714-0510.xcresult`.
 
 ## Physical Acceptance Evidence
 
-### Code-Proven
+### Positive Create, Relaunch, Retry, Edit, And Delete
 
-The automated tests prove local-first confirmation, one-current-revision reconciliation, retry idempotency, edit replacement, immediate Fuel deletion, owned-only cleanup, generic write-failure recovery behavior, honest unavailable-read provenance, and goal persistence/clear semantics against deterministic providers and stores. Actual denied-permission behavior remains a physical observation.
+The fixed build completed three separate process-relaunch phases against the physical iPhone and live HealthKit:
 
-### App-Observed On Physical iPhone
+| Phase | App and HealthKit evidence |
+| --- | --- |
+| `CREATE` | `revision=1`, `samples=5`, `fuel=730`. Live queries found exactly one current dietary energy, protein, carbohydrate, fat, and fibre sample for the acceptance meal. |
+| `EDIT` | `revision=2`, `samples=5`, `retryStable=true`, `fuel=760`, `goal=2250`. Live queries confirmed the revision-1 sample IDs were replaced by one revision-2 ID per nutrient, and retry/relaunch did not duplicate the set. |
+| `CLEANUP` | `active=0`, `samples=0`, `pending=0`, `goalRestored=true`. The meal disappeared from Fuel, all samples owned by that meal UUID were absent, no cleanup row remained, and the pre-acceptance goal state was restored. |
 
-None. The signed build was installed, but the locked device prevented launch.
+The sample counts and replacement IDs were checked through live HealthKit APIs, not inferred from an empty UI. Ownership queries remained constrained to the app source and exact acceptance meal UUID. No unrelated Health sample was queried for deletion or changed.
 
-### Health-App-Observed
+### Denied Dietary Writes And Recovery
 
-None. No Health permission sheet or dietary sample was inspected.
+The user manually disabled write access for all five dietary types in Health. The denied-write phase then passed:
 
-## Exact Remaining User Interaction
+```text
+DENIED_WRITE local=true status=healthKitFailed samples=0 fuel=510 retryable=true
+```
 
-1. Unlock the iPhone 16 Pro, leave it unlocked on the Home Screen, and resume this task so the same installed bundle can be launched. Do not delete or reset the app.
-2. If Apple's Health sheet appears, enable read and write access for Dietary Energy, Protein, Carbohydrates, Total Fat, and Fibre; leave unrelated choices unchanged.
-3. With Wi-Fi and cellular unavailable, use **Meal > Manual Entry** to create `TASK7 DEVICE ACCEPTANCE 2026-07-14`: Best 730, Lower 680, Upper 820 kcal; Protein 41 g, Carbohydrates 82 g, Fat 24 g, Fibre 9 g. Confirm that Fuel immediately shows 730 and 680-820 with those macros.
-4. In Health, inspect all five Nutrition types and record that exactly one Good Day Guild sample exists at that meal timestamp/value. Force quit/relaunch, use Refresh or Retry if offered, and confirm counts remain one.
-5. Edit the same app meal to revision 2: Best 760, Lower 700, Upper 850; Protein 43 g, Carbohydrates 85 g, Fat 25 g, Fibre 10 g. Confirm Fuel changes and Health shows one current sample per type with old values removed.
-6. Set Fuel target 2,250, relaunch to confirm it persists, then Clear it and confirm the goal UI disappears.
-7. Disable all five dietary writes in Health, create `TASK7 DENIED WRITE 2026-07-14` with nonzero macros, and confirm the local meal remains in Fuel/history as failed or pending with Retry. Re-enable writes, use **More > Refresh Health permissions and data**, retry, and confirm one sample per type.
-8. Disable dietary reads, force quit/relaunch, and confirm Fuel says **App meals** or other honest pending wording, never `permission denied` or a fabricated Health zero. Re-enable reads afterward.
-9. Delete both named acceptance meals. Confirm each disappears from Fuel immediately; in Health confirm the app-owned samples at their timestamps are gone while unrelated samples remain. If cleanup is pending, use **Meal > Pending Health cleanup > Retry deletion** until Health confirms removal.
+This physically confirms that denied dietary writes leave the local meal visible in Fuel/history, persist a failed status, create no owned dietary samples, and expose Retry.
 
-## Data-Safety Audit And Concerns
+The user re-enabled all five dietary writes. Refresh/Retry then passed:
 
-- No command touched `/Users/jiarong/Documents/habitTracker`, repository `data/`, signing values, xcuserdata, or any SwiftData store file.
-- No uninstall, simulator/device erase, app reset, Health reset, container delete, or live data read was performed.
-- Simulator UI tests used isolated in-memory fixtures; generated screenshots and all build/test products are under `/private/tmp`.
-- The device install used upgrade semantics for the existing bundle identifier. The denied launch did not create a meal or dietary sample, so there is no acceptance UUID/name to clean up.
-- Concern: signed-device launch and every app/Health observation remain unverified until the phone is unlocked. Plan 3 must not begin until the physical checklist is completed and cleanup is proven.
+```text
+RECOVERED_WRITE status=confirmed samples=5 retryCleared=true
+```
 
-## Files
+Live queries confirmed one recovered energy/protein/carbohydrate/fat/fibre set. Permission-test cleanup then passed:
+
+```text
+active=0 samples=0 pending=0
+```
+
+No permission-test meal or app-owned dietary sample remains.
+
+### User-Waived Physical Read-Denial Observation
+
+The user explicitly asked to skip the separate physical dietary read-denial toggle. Accordingly:
+
+- there is no claim that read denial was physically observed on this iPhone;
+- no permission state is inferred from missing data; and
+- Task 7 closes with this device observation explicitly waived by the user, not silently treated as passed.
+
+The deterministic suite still proves that an unavailable dietary snapshot falls back to local `App meals` provenance and never displays fabricated permission-denied or Health-zero copy. The fresh post-fix 156/156 unit result includes that coverage.
+
+## Data-Safety Audit
+
+- The initial parser failure left samples in place because cleanup could not prove a valid revision; it did not attempt unsafe broad deletion.
+- All live writes, queries, replacement checks, and deletes were scoped to unique acceptance meal UUIDs and this app's Health source.
+- Positive-lifecycle cleanup ended `active=0 samples=0 pending=0`; permission cleanup ended the same way. No user cleanup remains.
+- No app uninstall, app/container reset, simulator/device erase, Health reset, signing change, xcuserdata edit, or SwiftData file manipulation occurred.
+- In-place installs preserved database UUID `496598B8-7A45-4353-9EE0-887E9D32C890`.
+- Temporary diagnostics and physical acceptance harness code were removed. The final signed build was harness-free, and `git status --short` was empty before this report-only edit.
+- No command touched `/Users/jiarong/Documents/habitTracker`, repository `data/`, or any live repository data outside the requested checkout.
+
+## Files And Evidence
+
+Intentional committed files across Task 7:
 
 - `README.md`
 - `ios-health-sync/README.md`
+- `ios-health-sync/NutritionHealthKit.swift`
+- `ios-health-sync/HabitHealthSyncTests/NutritionTests.swift`
 - `.superpowers/sdd/native-ios-plan2-task-7-report.md`
+
+Final evidence:
+
+- Units: `/private/tmp/HabitHealthSyncTask7PostFixUnits-20260714-0415.xcresult` - 156/156, 0 skipped, 0 diagnostics.
+- UI: `/private/tmp/HabitHealthSyncTask7PostFixUI-20260714-0417.xcresult` - 30/30, 0 skipped, 0 diagnostics.
+- Build-for-testing: `/private/tmp/HabitHealthSyncTask7PostFixBuildForTesting-20260714-0428.xcresult` - succeeded, 0 diagnostics.
+- Strict unsigned device build: `/private/tmp/HabitHealthSyncTask7PostFixStrictDevice-20260714-0429.xcresult` - succeeded, 0 diagnostics.
+- Independent focused review: `/private/tmp/HabitHealthSyncMetadataReview-20260714.xcresult` - 3/3, 0 diagnostics, approved with no findings.
+- Final clean signed build: `/private/tmp/HabitHealthSyncTask7FinalClean-20260714-0510.xcresult` - succeeded, 0 diagnostics.
+- Final physical state: positive and permission meals removed, app-owned dietary samples 0, pending cleanup 0, prior goal restored, normal launch exit 0.
+
+No live repository data was touched, and no required user cleanup remains.
