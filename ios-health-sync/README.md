@@ -1,10 +1,10 @@
 # Good Day Guild for iPhone
 
-Good Day Guild is a native, local-first iPhone wellness dashboard. It opens directly to **Daily Command**, with Today, Quests, Meal, Sleep, and More in a stable tab bar. The Meal command is reserved for a later plan; the rest of the Plan 1 dashboard works without a Mac, Node server, account, network connection, or cloud service.
+Good Day Guild is a native, local-first iPhone wellness dashboard. It opens directly to **Daily Command**, with Today, Quests, Meal, Sleep, and More in a stable tab bar. Manual meal capture, Fuel totals, quests, and the rest of the dashboard work without a Mac, Node server, account, network connection, or cloud service.
 
-The app requests read-only Apple Health access and never writes to HealthKit. Health summaries, the personal profile, quests, completion history, XP, and the last valid dashboard are owned on the iPhone. SwiftData is configured without CloudKit, and Health-derived data is not stored in iCloud.
+The app requests read access for its Health summaries and read/write access for five dietary types. The personal profile, meals and revisions, quests, completion history, XP, and last valid dashboard are owned on the iPhone. SwiftData is configured without CloudKit, and Health-derived data is not stored in iCloud.
 
-> **Wellness only:** Sleep Score, Recovery Context, stage charts, heart trends, and habit associations are descriptive personal-wellness tools. They are not diagnostic, do not assess disease, do not prescribe treatment, and are not medical or exercise clearance.
+> **Wellness only:** Nutrition estimates, Fuel, Sleep Score, Recovery Context, stage charts, heart trends, and habit associations are descriptive personal-wellness tools. They are not diagnostic, do not assess disease, do not prescribe treatment, and are not medical advice or exercise clearance.
 
 ## Run the native app
 
@@ -25,8 +25,8 @@ The standard, missing-activity, and no-sleep fixture modes are covered by automa
 2. Open `HabitHealthSync.xcodeproj`, select the **HabitHealthSync** scheme, and choose the connected iPhone.
 3. Confirm the existing signing team is `C49CJS5VQ2`, the bundle identifier remains `com.local.HabitHealthSync`, and the HealthKit capability is present. Do not replace the checked-in signing identity or entitlements.
 4. Build and Run. The app's first screen is Daily Command; no Mac server should be started.
-5. Approve the desired read categories in Apple's Health permission sheet. Keep the app open for the initial 120-day read.
-6. Inspect Today, Quests, Sleep, and More. Complete and reverse a test quest, then force quit and relaunch to inspect profile, quest, completion, and cached-dashboard persistence.
+5. Approve the desired summary reads and the dietary energy, protein, carbohydrates, total fat, and fibre read/write categories in Apple's Health permission sheet. Keep the app open for the initial 120-day read.
+6. Inspect Today, Quests, Meal, Sleep, and More. Complete and reverse a test quest, log and remove a clearly named test meal, then force quit and relaunch to inspect local persistence.
 7. Background and foreground the app and use Today pull-to-refresh or **More > Refresh Health permissions and data** to inspect automatic and manual refresh behavior.
 
 These are acceptance steps, not a claim that a particular physical device has completed them. Health authorization and visual inspection require on-device user interaction.
@@ -37,24 +37,50 @@ The production app requests authorization before its first Health summary read. 
 
 The default Health history is **120 days**. `HealthKitClient` accepts **1 to 180 days** and clamps requests to that range. The dashboard path always requests the 120-day default.
 
-The read-only categories are:
+The Health summary categories are read-only:
 
 - Sleep Analysis, including in-bed, awake, Core, Deep, REM, and asleep-unspecified intervals.
 - Step Count, Active Energy Burned, and Apple Exercise Time.
 - Resting Heart Rate, Heart Rate, and Heart Rate Variability SDNN.
 - Workouts permission; Plan 1 does not display workout records or derive exercise minutes from workout duration.
 
-If data is absent or a read category is unavailable, optional values stay missing rather than becoming invented measurements. Apple does not disclose whether a person denied individual read categories, so the app cannot display a reliable per-category authorization checklist.
+The app requests both read and write access for Dietary Energy Consumed, Dietary Protein, Dietary Carbohydrates, Dietary Fat Total, and Dietary Fibre. Energy is always written for a confirmed meal; each nonzero macro is written as one separate sample.
 
-To recover permission access, open the Health app, open the profile/privacy area, choose **Apps and Services**, select **Good Day Guild**, and review its read categories. Apple may vary the exact menu labels by iOS release. Return to Good Day Guild and tap **More > Refresh Health permissions and data**; this path requests authorization when appropriate and then refreshes the local dashboard.
+If data is absent or a read category is unavailable, optional values stay missing rather than becoming invented measurements. Apple does not disclose whether a person denied individual read categories, so the app cannot display a reliable per-category authorization checklist. Dietary data created by other apps may therefore be unavailable, and Fuel must not be read as a complete account of Apple Health.
+
+If any dietary write is denied or unavailable, the confirmed local meal remains visible in Fuel and Meal history as failed or pending, with Retry available. To recover, open the Health app, open the profile/privacy area, choose **Apps and Services**, select **Good Day Guild**, and review both read and write access for all five dietary types. Apple may vary the exact menu labels by iOS release. Return to Good Day Guild, tap **More > Refresh Health permissions and data**, then retry the affected meal or deletion. Missing dietary results are never presented as proof of denial.
 
 ## Local data and offline behavior
 
-The profile, sleep target, quests, historical active-quest snapshots, and completion entries live in the app's local SwiftData store on the iPhone. XP is awarded only for intentional quest completion, never for Health measurements. Production launches use a file-backed cache in Application Support for the last valid dashboard.
+The profile, optional calorie goal, meals and their revisions/tombstones, quests, historical active-quest snapshots, and completion entries live in the app's local SwiftData store on the iPhone. XP is awarded only for intentional quest completion, never for Health measurements. Production launches use a file-backed cache in Application Support for the last valid dashboard.
 
-On launch, a valid cache can appear before HealthKit finishes. If refresh fails or the phone is offline, the last valid dashboard remains visible with cached/failed freshness; failed or selected-date-missing reads do not replace it. A successful newer generation atomically becomes the displayed and cached dashboard. The Mac server is not read, started, or required for any native dashboard, Health refresh, profile, or quest workflow.
+Confirming a meal commits it locally before Health reconciliation, so manual capture and Fuel work with Wi-Fi, cellular, the Mac, and proxies unavailable. A failed Health write does not roll back the meal. On launch, a valid dashboard cache can appear before HealthKit finishes; failed or selected-date-missing reads do not replace it. The Mac server is not read, started, or required for any native dashboard, Health refresh, profile, meal, or quest workflow.
 
 Fixture launches use in-memory storage and cache, so they cannot read or modify production iPhone state. The launch arguments above are development/test controls, not user-facing reset controls.
+
+## Manual nutrition and Fuel
+
+Manual entry requires a name and a whole-number Best value from **1 through 10,000 kcal**. Lower and Upper are whole numbers of zero or more and must satisfy `Lower <= Best <= Upper`. They are uncertainty bounds, not extra calories; a manual Upper of **12,000** is accepted. Protein, carbohydrates, total fat, and fibre are each finite values from **0 through 1,000 g**; blank macro fields mean zero. Daily Fuel sums confirmed local ranges and macros, while pending drafts and deleted meals do not count.
+
+Meal dates are ordinary local Gregorian calendar dates. Dietary Health queries use the complete local-day interval, including 23/25-hour daylight-saving days and local days whose first instant is after midnight. Nutrition never uses the sleep analysis 08:00 shift.
+
+The optional Fuel target is entered only by the user and persists locally. Blank/Clear means no goal; otherwise it must be a whole number from **500 through 10,000 kcal**. The app never infers a recommendation from age, activity, weight, heart data, or any other profile or Health value.
+
+## Dietary ownership and reconciliation
+
+Each app-written sample has the app's Health source and metadata `com.local.HabitHealthSync.mealID = <meal UUID>`, `com.local.HabitHealthSync.mealRevision = <positive integer>`, and `com.local.HabitHealthSync.source = <meal source>`. A new manual meal starts at revision 1; an edit keeps its UUID and advances one revision; deletion advances one more revision and keeps a local tombstone. A sample is treated as owned only when its Health source is this app, its meal ID parses as that exact UUID, and its revision is a positive integer.
+
+Confirm, relaunch, and retry are idempotent: reconciliation first queries that exact app-owned meal UUID, accepts a current revision only when every expected nutrient occurs exactly once, and otherwise replaces app-owned revisions up to the current revision with one complete current set. Edit removes only obsolete samples for the same owned UUID before writing the new revision. Delete removes the meal from Fuel immediately and later deletes only returned sample UUIDs for that owned meal; it never edits or deletes another app's samples. The retained tombstone remains authoritative after cleanup so stale Health data cannot resurrect a deleted meal.
+
+Query, write, delete, and local outcome-save failures remain retryable. Relaunch, foreground refresh, manual refresh, and explicit Retry enqueue unfinished active revisions and tombstones. If cleanup cannot finish, Meal history keeps a visible **Pending Health cleanup** row instead of discarding deletion authority.
+
+Fuel uses three deliberately limited provenance labels:
+
+- **App meals**: local values are shown because no usable dietary snapshot or readable dietary samples are available.
+- **Health**: readable Health totals are in use and every relevant app-owned current revision is complete exactly once.
+- **Health + pending**: readable Health totals are combined with local replacement values while an app revision is missing, stale, duplicate, incomplete, or awaiting cleanup.
+
+These labels describe the evidence the app could read, not authorization state or complete Health coverage. An unavailable read never becomes a fabricated `permission denied` or zero-total claim, and samples from other apps may be absent.
 
 ## Sleep-day and heart context
 

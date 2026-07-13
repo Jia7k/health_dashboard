@@ -1,20 +1,30 @@
 # The Good Day Guild
 
-The Good Day Guild is a private, local-first habit and Apple Health dashboard. The native iPhone app is the primary experience: it opens to Daily Command, turns habits into quests, awards XP only for intentional completion, and analyzes Health data for sleep, movement, recovery, and personal trends.
+The Good Day Guild is a private, local-first habit, nutrition, and Apple Health dashboard. The native iPhone app is the primary experience: it opens to Daily Command, tracks meals and Fuel, turns habits into quests, awards XP only for intentional completion, and analyzes Health data for sleep, movement, recovery, and personal trends.
 
-No account or cloud service is used. The iPhone owns its profile, quests, completion history, Health-derived dashboard, and cache locally; it does not require the Mac server. The separate web app remains available and stores its own data as JSON files on the Mac.
+No account or cloud service is used. The iPhone owns its profile, meals and revisions, quests, completion history, Health-derived dashboard, and cache locally; it does not require the Mac server. The separate web app remains available and stores its own data as JSON files on the Mac.
 
-> **Wellness only:** Sleep Score, Recovery Context, stage charts, heart trends, and habit associations are descriptive wellness tools. They are not clinically validated, do not diagnose or assess disease, do not prescribe treatment, and must not be used as medical or exercise clearance.
+> **Wellness only:** Nutrition estimates, Fuel, Sleep Score, Recovery Context, stage charts, heart trends, and habit associations are descriptive wellness tools. They are not clinically validated, do not diagnose or assess disease, do not prescribe treatment, and must not be used as medical advice or exercise clearance.
 
 ## Native iPhone app
 
-Build `ios-health-sync/HabitHealthSync.xcodeproj` and run the **HabitHealthSync** scheme on an iPhone 17 Pro simulator or a connected iPhone. The first screen is the native Daily Command dashboard with Today, Quests, Meal, Sleep, and More tabs. Meal is reserved for a later plan. Today, quests, profile, sleep, trends, Health refresh, and the last valid dashboard all work without starting Node or connecting to the Mac.
+Build `ios-health-sync/HabitHealthSync.xcodeproj` and run the **HabitHealthSync** scheme on an iPhone 17 Pro simulator or a connected iPhone. The first screen is the native Daily Command dashboard with Today, Quests, Meal, Sleep, and More tabs. Manual meal capture, Fuel, quests, profile, sleep, trends, Health refresh, and the last valid dashboard all work without starting Node or connecting to the Mac.
 
-Production launch requests read-only Health authorization before a 120-day summary refresh. Launch, foreground activation, Today manual refresh, and More's permission/data refresh share one coalescing coordinator path. The accepted Health history range remains 1 to 180 days. A valid local cache is displayed while Health refreshes and remains available if refresh fails or the phone is offline; stale or selected-date-missing work cannot replace a newer valid generation.
+Production launch requests read access for Health summaries plus read/write access for dietary energy, protein, carbohydrates, total fat, and fibre. Launch, foreground activation, Today manual refresh, and More's permission/data refresh share one coalescing coordinator path. The accepted summary history range remains 1 to 180 days. A valid local cache is displayed while Health refreshes and remains available if refresh fails or the phone is offline; stale or selected-date-missing work cannot replace a newer valid generation.
 
-The iPhone stores its profile, sleep target, quests, historical active-quest snapshots, and completions in local SwiftData with CloudKit disabled. Health-derived personal data is not stored in iCloud. Simulator fixture launches use synthetic Health records plus isolated in-memory persistence/cache: `-FixtureDashboard` is standard, `-ResetFixtureStore` reseeds quests, `-FixtureMissingActivity` exposes missing movement, and `-FixtureNoSleep` exposes the Sleep missing-data view. Fixture foreground refresh never requests HealthKit authorization.
+The iPhone stores its profile, optional calorie goal, meals and revision tombstones, quests, historical active-quest snapshots, and completions in local SwiftData with CloudKit disabled. Confirmed meals affect Fuel immediately and remain visible and retryable if Health writing fails, so meal logging works offline. Health-derived personal data is not stored in iCloud. Simulator fixture launches use synthetic Health records plus isolated in-memory persistence/cache: `-FixtureDashboard` is standard, `-ResetFixtureStore` reseeds quests, `-FixtureMissingActivity` exposes missing movement, and `-FixtureNoSleep` exposes the Sleep missing-data view. Fixture foreground refresh never requests HealthKit authorization.
 
-For Health permission recovery, review **Good Day Guild** under the Health app's profile/privacy **Apps and Services** area, then use **More > Refresh Health permissions and data**. Apple may vary those menu labels. See [`ios-health-sync/README.md`](ios-health-sync/README.md) for exact simulator arguments, offline/cache semantics, build commands, and physical-device acceptance steps.
+For Health permission recovery, review **Good Day Guild** under the Health app's profile/privacy **Apps and Services** area, including both read and write access for all five dietary types. Then use **More > Refresh Health permissions and data** and retry any failed meal or cleanup. Apple may vary those menu labels and does not reveal individual read denials to apps. See [`ios-health-sync/README.md`](ios-health-sync/README.md) for exact ownership, reconciliation, offline/cache, build, and physical-device acceptance rules.
+
+## Native nutrition and HealthKit
+
+Manual Best calories must be a whole number from **1 through 10,000**. Lower and Upper must be nonnegative whole numbers ordered `Lower <= Best <= Upper`; Upper **12,000** is accepted. Protein, carbohydrates, total fat, and fibre must each be finite values from **0 through 1,000 g**. Meals use ordinary local calendar dates and never the sleep analysis 08:00 shift. The optional local goal is user-entered only, from **500 through 10,000 kcal**, and is never inferred as a recommendation.
+
+Every app-written dietary sample carries the app Health source, exact meal UUID metadata `com.local.HabitHealthSync.mealID`, and positive integer revision metadata `com.local.HabitHealthSync.mealRevision`. New meals start at revision 1; edit keeps the UUID and advances one revision; delete advances a retained tombstone. Confirm/relaunch/retry, edit, and delete reconcile only that app-owned UUID and replace incomplete or obsolete owned revisions with at most one current energy sample plus one sample for each nonzero macro. Sample deletion is also constrained by returned sample UUID, so another app's samples are never edited or deleted.
+
+Local confirmation and Fuel do not wait for Health. Failed writes and cleanup remain visible and retryable; the tombstone stays authoritative even after successful cleanup. Partial or denied dietary write access therefore leaves a usable local meal, and restoring access plus Refresh/Retry resumes reconciliation.
+
+Fuel says **App meals**, **Health**, or **Health + pending** according to readable evidence and reconciliation state. Those labels do not assert authorization or full Health coverage: unavailable reads never become a fabricated denial or zero, and dietary samples from other apps may be unavailable.
 
 ## Start the web app
 
@@ -217,7 +227,7 @@ Aortic valve regurgitation is handled only through this personal-baseline heart-
 
 ## iPhone Health and web-import compatibility
 
-The native app requests read-only access; it never writes to Apple Health. It currently requests:
+The native app requests read-only access for summary data and read/write access for its five dietary types. It currently requests:
 
 - Sleep Analysis, mapped to in bed, awake, Core, Deep, REM, and asleep-unspecified intervals.
 - Step Count and Active Energy Burned as daily cumulative totals.
@@ -226,6 +236,7 @@ The native app requests read-only access; it never writes to Apple Health. It cu
 - Heart Rate for a daily average and a median during the main sleep interval.
 - Heart Rate Variability (SDNN) as a median during the main sleep interval, in milliseconds.
 - Workouts read access. The current app does not upload workout records or workout details; its `exerciseMinutes` value comes from Apple Exercise Time.
+- Dietary Energy Consumed, Dietary Protein, Dietary Carbohydrates, Dietary Fat Total, and Dietary Fibre for the local meal reconciliation described above.
 
 Sleep is queried from 18:00 on the previous day through 18:00 on the target day. In the repository's web-import compatibility model, the iPhone uploads one canonical end-dated record so calendar-day activity remains correct. The web app reconstructs sleep episodes on read and derives a separate analytical sleep day without rewriting the raw imported record: an episode starting at or before 08:00 local time belongs to the previous local date, while a later start belongs to the current local date. Overlapping producers are not added together: the source with the best detailed-stage coverage is selected. The longest sleep episode is main sleep, and additional episodes of at least 20 minutes are naps. Timestamped naps use their own start time; naps with unavailable timing remain on their canonical date, independently of main sleep.
 
@@ -234,7 +245,7 @@ The native dashboard performs its direct analysis on the iPhone and does not nee
 ### Native 120-day refresh
 
 1. Build and run `ios-health-sync/HabitHealthSync.xcodeproj` on an unlocked iPhone using the checked-in team, bundle identifier, and HealthKit capability.
-2. Approve the desired read categories in Apple's Health sheet. The first real refresh requests authorization before summaries.
+2. Approve the desired summary reads and dietary read/write categories in Apple's Health sheet. The first real refresh requests authorization before summaries and meal reconciliation.
 3. Keep the app open for its 120-day default read. The accepted range is 1 to 180 days.
 4. Use Today refresh, foreground the app, or tap **More > Refresh Health permissions and data** for a later refresh. Overlapping triggers coalesce.
 5. Force quit and relaunch to inspect the local profile, quests, entries, and last-valid-dashboard cache while the Mac server remains stopped.
