@@ -2,6 +2,11 @@ import XCTest
 import SwiftData
 @testable import HabitHealthSync
 
+private let dietaryFixtureInterval = DateInterval(
+    start: Date(timeIntervalSince1970: 0),
+    duration: 24 * 60 * 60
+)
+
 final class NutritionTests: XCTestCase {
     func testHealthSnapshotTracksOwnedMealRevisions() async throws {
         let mealID = UUID(uuidString: "00000000-0000-4000-8000-000000000010")!
@@ -10,7 +15,7 @@ final class NutritionTests: XCTestCase {
             .fixture(type: .protein, value: 35, mealID: mealID, revision: 2)
         ])
 
-        let snapshot = try await provider.dietarySnapshot(for: Date(timeIntervalSince1970: 0))
+        let snapshot = try await provider.dietarySnapshot(in: dietaryFixtureInterval)
 
         XCTAssertTrue(snapshot.hasAnySamples)
         XCTAssertEqual(snapshot.currentOwnedRevisions[mealID], 2)
@@ -32,7 +37,7 @@ final class NutritionTests: XCTestCase {
             ]
         )
 
-        let snapshot = try await provider.dietarySnapshot(for: Date(timeIntervalSince1970: 0))
+        let snapshot = try await provider.dietarySnapshot(in: dietaryFixtureInterval)
 
         XCTAssertEqual(snapshot.totals.caloriesBest, 725)
         XCTAssertEqual(snapshot.totals.caloriesLower, 725)
@@ -54,7 +59,7 @@ final class NutritionTests: XCTestCase {
             .fixture(type: .fibre, value: 8, mealID: mealID, revision: 2)
         ])
 
-        let snapshot = try await provider.dietarySnapshot(for: Date(timeIntervalSince1970: 0))
+        let snapshot = try await provider.dietarySnapshot(in: dietaryFixtureInterval)
 
         XCTAssertTrue(snapshot.hasAnySamples)
         XCTAssertTrue(snapshot.currentOwnedRevisions.isEmpty)
@@ -112,7 +117,7 @@ final class NutritionTests: XCTestCase {
     func testHealthSnapshotTreatsEmptyReadAsNoSamples() async throws {
         let provider = FakeNutritionHealthProvider(samples: [])
 
-        let snapshot = try await provider.dietarySnapshot(for: Date(timeIntervalSince1970: 0))
+        let snapshot = try await provider.dietarySnapshot(in: dietaryFixtureInterval)
 
         XCTAssertFalse(snapshot.hasAnySamples)
         XCTAssertEqual(snapshot.totals, .zero)
@@ -913,12 +918,60 @@ final class NutritionTests: XCTestCase {
         XCTAssertEqual(coordinator.dailyNutrition.values.caloriesUpper, 550)
         XCTAssertEqual(coordinator.dailyNutrition.provenance, .healthKitPlusPending)
         XCTAssertEqual(
-            nutritionHealth.dietaryQueryDates,
+            nutritionHealth.dietaryQueryIntervals,
             [
-                Date(timeIntervalSince1970: 1_783_641_600),
-                Date(timeIntervalSince1970: 1_783_612_800)
+                DateInterval(
+                    start: Date(timeIntervalSince1970: 1_783_641_600),
+                    duration: 24 * 60 * 60
+                ),
+                DateInterval(
+                    start: Date(timeIntervalSince1970: 1_783_612_800),
+                    duration: 24 * 60 * 60
+                )
             ]
         )
+    }
+
+    @MainActor
+    func testCoordinatorPassesCapturedLocalDayIntervalAcrossTimeZones() async throws {
+        let container = try AppModelContainer.makeInMemory()
+        var timeZone = TimeZone(identifier: "America/New_York")!
+        let nutritionHealth = IntervalRecordingNutritionHealthProvider(
+            existing: [.foreign(type: .energy, value: 100)]
+        )
+        let coordinator = AppCoordinator(
+            health: FixtureHealthRepository(),
+            store: SwiftDataAppStore(container: container),
+            cache: MemoryDashboardCache(),
+            mealStore: SwiftDataMealStore(container: container),
+            nutritionHealth: nutritionHealth,
+            launchArguments: [],
+            selectedDate: { "2026-03-08" },
+            nutritionTimeZone: { timeZone }
+        )
+
+        coordinator.refreshNutrition()
+        await waitUntilNutrition { coordinator.dailyNutrition.values.caloriesBest == 100 }
+
+        timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        coordinator.reloadLocalNutrition()
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesBest, 0)
+        await nutritionHealth.replaceExisting(with: [.foreign(type: .energy, value: 200)])
+        coordinator.refreshNutrition()
+        await waitUntilNutrition { coordinator.dailyNutrition.values.caloriesBest == 200 }
+
+        let intervals = await nutritionHealth.capturedIntervals()
+        let newYorkInterval = DateInterval(
+            start: Date(timeIntervalSince1970: 1_772_946_000),
+            end: Date(timeIntervalSince1970: 1_773_028_800)
+        )
+        let tokyoInterval = DateInterval(
+            start: Date(timeIntervalSince1970: 1_772_895_600),
+            end: Date(timeIntervalSince1970: 1_772_982_000)
+        )
+        XCTAssertEqual(intervals, [newYorkInterval, tokyoInterval])
+        XCTAssertEqual(newYorkInterval.duration, 23 * 60 * 60)
+        XCTAssertEqual(tokyoInterval.duration, 24 * 60 * 60)
     }
 
     @MainActor
@@ -1833,7 +1886,7 @@ final class NutritionTests: XCTestCase {
 private struct FakeNutritionHealthProvider: NutritionHealthProviding {
     let samples: [DietarySampleReference]
 
-    func dietarySnapshot(for date: Date) async throws -> DietaryHealthSnapshot {
+    func dietarySnapshot(in interval: DateInterval) async throws -> DietaryHealthSnapshot {
         try DietarySnapshotAggregator.snapshot(from: samples)
     }
 
@@ -1846,6 +1899,43 @@ private struct FakeNutritionHealthProvider: NutritionHealthProviding {
     }
 
     func deleteDietarySamples(_ references: [DietarySampleReference]) async throws {}
+}
+
+private actor IntervalRecordingNutritionHealthProvider: NutritionHealthProviding {
+    private var existing: [DietarySampleReference]
+    private var intervals: [DateInterval] = []
+
+    init(existing: [DietarySampleReference]) {
+        self.existing = existing
+    }
+
+    func dietarySnapshot(in interval: DateInterval) async throws -> DietaryHealthSnapshot {
+        intervals.append(interval)
+        return try DietarySnapshotAggregator.snapshot(from: existing)
+    }
+
+    func samplesForMeal(id: UUID) async throws -> [DietarySampleReference] {
+        existing.filter { $0.mealID == id }
+    }
+
+    func saveDietarySamples(for meal: Meal) async throws -> [DietarySampleReference] {
+        let saved = DietarySampleReference.completeSet(for: meal, revision: meal.revision)
+        existing.append(contentsOf: saved)
+        return saved
+    }
+
+    func deleteDietarySamples(_ references: [DietarySampleReference]) async throws {
+        let sampleIDs = Set(references.map(\.sampleID))
+        existing.removeAll { sampleIDs.contains($0.sampleID) }
+    }
+
+    func replaceExisting(with references: [DietarySampleReference]) {
+        existing = references
+    }
+
+    func capturedIntervals() -> [DateInterval] {
+        intervals
+    }
 }
 
 private enum RecordingNutritionHealthError: LocalizedError {
@@ -1902,7 +1992,7 @@ private final class RecordingNutritionHealthProvider: NutritionHealthProviding, 
         self.deleteFailures = deleteFailures
     }
 
-    func dietarySnapshot(for date: Date) async throws -> DietaryHealthSnapshot {
+    func dietarySnapshot(in interval: DateInterval) async throws -> DietaryHealthSnapshot {
         try DietarySnapshotAggregator.snapshot(from: existing)
     }
 
@@ -1987,7 +2077,7 @@ private final class SuspendingNutritionHealthProvider: NutritionHealthProviding,
         lock.withLock { storedQueryCalls }
     }
 
-    func dietarySnapshot(for date: Date) async throws -> DietaryHealthSnapshot {
+    func dietarySnapshot(in interval: DateInterval) async throws -> DietaryHealthSnapshot {
         let snapshot = try DietarySnapshotAggregator.snapshot(from: existing)
         let shouldSuspend = lock.withLock {
             defer { shouldSuspendNextDietarySnapshot = false }
@@ -2119,7 +2209,7 @@ private final class ControlledDietaryReadProvider: NutritionHealthProviding, @un
     private var dietaryContinuations: [Int: CheckedContinuation<DietaryHealthSnapshot, Never>] = [:]
     private var dietarySnapshots: [Int: DietaryHealthSnapshot] = [:]
     private let failedDietaryCalls: Set<Int>
-    private var recordedDietaryQueryDates: [Date] = []
+    private var recordedDietaryQueryIntervals: [DateInterval] = []
     private var remainingQueryFailures: Int
     private var remainingDeleteFailures: Int
     private(set) var deleteCalls = 0
@@ -2138,11 +2228,11 @@ private final class ControlledDietaryReadProvider: NutritionHealthProviding, @un
         remainingDeleteFailures = deleteFailures
     }
 
-    func dietarySnapshot(for date: Date) async throws -> DietaryHealthSnapshot {
+    func dietarySnapshot(in interval: DateInterval) async throws -> DietaryHealthSnapshot {
         let decision = try lock.withLock { () -> (call: Int, snapshot: DietaryHealthSnapshot, suspend: Bool) in
             dietaryCallCount += 1
             let call = dietaryCallCount
-            recordedDietaryQueryDates.append(date)
+            recordedDietaryQueryIntervals.append(interval)
             if failedDietaryCalls.contains(call) {
                 throw RecordingNutritionHealthError.query
             }
@@ -2199,8 +2289,8 @@ private final class ControlledDietaryReadProvider: NutritionHealthProviding, @un
         lock.withLock { dietaryCallCount }
     }
 
-    var dietaryQueryDates: [Date] {
-        lock.withLock { recordedDietaryQueryDates }
+    var dietaryQueryIntervals: [DateInterval] {
+        lock.withLock { recordedDietaryQueryIntervals }
     }
 
     func isDietaryCallSuspended(_ call: Int) -> Bool {

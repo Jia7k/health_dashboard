@@ -138,10 +138,10 @@ final class HealthKitClient: @unchecked Sendable {
         try await store.requestAuthorization(toShare: writeTypes, read: readTypes)
     }
 
-    func dietarySnapshot(for date: Date) async throws -> DietaryHealthSnapshot {
+    func dietarySnapshot(in interval: DateInterval) async throws -> DietaryHealthSnapshot {
         var references: [DietarySampleReference] = []
         for descriptor in dietaryQuantityDescriptors {
-            references.append(contentsOf: try await dietarySamples(descriptor, for: date))
+            references.append(contentsOf: try await dietarySamples(descriptor, in: interval))
         }
 
         return try DietarySnapshotAggregator.snapshot(from: references)
@@ -357,12 +357,16 @@ final class HealthKitClient: @unchecked Sendable {
 
     private func dietarySamples(
         _ descriptor: DietaryQuantityDescriptor,
-        for date: Date
+        in interval: DateInterval
     ) async throws -> [DietarySampleReference] {
         guard let type = HKObjectType.quantityType(forIdentifier: descriptor.identifier) else {
             return []
         }
-        let predicate = dayPredicate(for: date)
+        let predicate = HKQuery.predicateForSamples(
+            withStart: interval.start,
+            end: interval.end,
+            options: .strictStartDate
+        )
 
         return try await executeQuery { state in
             let query = HKSampleQuery(

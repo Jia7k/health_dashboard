@@ -225,13 +225,16 @@ final class AppCoordinator: ObservableObject {
             mealDate: selectedDate(),
             timeZone: nutritionTimeZone()
         )
-        guard let date = Self.date(from: context.mealDate, timeZone: context.timeZone) else {
+        guard let interval = Self.dietaryInterval(
+            for: context.mealDate,
+            timeZone: context.timeZone
+        ) else {
             nutritionErrorMessage = NutritionCoordinatorError.invalidMealDate(context.mealDate).localizedDescription
             return
         }
         let task = Task { @MainActor [weak self] in
             do {
-                let snapshot = try await nutritionHealth.dietarySnapshot(for: date)
+                let snapshot = try await nutritionHealth.dietarySnapshot(in: interval)
                 guard !Task.isCancelled else { return }
                 self?.finishNutritionRead(snapshot, context: context, generation: generation)
             } catch is CancellationError {
@@ -366,17 +369,25 @@ final class AppCoordinator: ObservableObject {
         return formatter.string(from: Date())
     }
 
-    nonisolated private static func date(from localDate: String, timeZone: TimeZone) -> Date? {
+    nonisolated private static func dietaryInterval(
+        for localDate: String,
+        timeZone: TimeZone
+    ) -> DateInterval? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
         let formatter = DateFormatter()
-        formatter.calendar = .current
+        formatter.calendar = calendar
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = timeZone
         formatter.dateFormat = "yyyy-MM-dd"
         formatter.isLenient = false
-        guard let date = formatter.date(from: localDate), formatter.string(from: date) == localDate else {
+        guard let start = formatter.date(from: localDate),
+              formatter.string(from: start) == localDate,
+              let end = calendar.date(byAdding: .day, value: 1, to: start),
+              end > start else {
             return nil
         }
-        return date
+        return DateInterval(start: start, end: end)
     }
 }
 

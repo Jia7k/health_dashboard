@@ -27,7 +27,7 @@ actor FixtureNutritionHealthProvider: NutritionHealthProviding {
         }
     }
 
-    func dietarySnapshot(for date: Date) async throws -> DietaryHealthSnapshot {
+    func dietarySnapshot(in interval: DateInterval) async throws -> DietaryHealthSnapshot {
         try DietarySnapshotAggregator.snapshot(from: references)
     }
 

@@ -49,7 +49,7 @@ struct DietaryOwnedContribution: Equatable, Sendable {
 }
 
 protocol NutritionHealthProviding: Sendable {
-    func dietarySnapshot(for date: Date) async throws -> DietaryHealthSnapshot
+    func dietarySnapshot(in interval: DateInterval) async throws -> DietaryHealthSnapshot
     func samplesForMeal(id: UUID) async throws -> [DietarySampleReference]
     func saveDietarySamples(for meal: Meal) async throws -> [DietarySampleReference]
     func deleteDietarySamples(_ references: [DietarySampleReference]) async throws
