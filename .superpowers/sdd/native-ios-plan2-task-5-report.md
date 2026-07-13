@@ -9,9 +9,10 @@ Task 5 originally started from `2b95df6e0bd2070b7cf14e88e8469447e5d89a2` and shi
 
 The first implementation was itself a takeover after a simulator run stalled. The independent-review fix was then taken over from clean `ad552e5`, preserving the existing implementation and all unrelated signing, xcuserdata, server/data, and prior-commit state.
 
-Independent-review production and test fix:
+Independent-review production and test fixes:
 
 - `d7c8573 fix: address offline meal review findings`
+- `fb37fdfd8ba3834be8f7026e6aab35ad2ecceb37 fix: mark incomplete Health nutrition pending`
 
 ## Original Task 5 RED Evidence
 
@@ -35,6 +36,7 @@ Tests were added or strengthened before each production layer:
 - Deterministic tests suspend dietary reads while ignoring cancellation, resume reads out of order, suspend reconciliation queries, inject query/delete failures, and verify dashboard completion independently.
 - Editor and deletion UI expectations were changed before presentation/fixture production changes: exact best-lower-upper order, a 12,000 upper bound, UUID/revision preservation, explicit failed-deletion Retry, and local Meal sync without a dashboard snapshot.
 - Final fixture self-review found that a generic first-delete failure could be consumed by edit cleanup. `testFixtureNutritionProviderFailsOnlyTheConfiguredDeleteCall` first exited 65 on the missing `.failDeleteCall(2)` mode, then passed after the fixture was made call-selective.
+- Final provenance audit changed the macro-only matching test to require Health plus pending and added an energy-anchored contribution missing expected nutrients. The two-selector RED run exited 65 with both tests failing only on provenance before the stricter coverage gate was implemented.
 
 No existing test was weakened.
 
@@ -53,6 +55,7 @@ No existing test was weakened.
 - A matching local revision uses Health values only for observed nutrients.
 - Unreadable nutrients are filled from the local revision.
 - Observed energy keeps the local lower/upper uncertainty offsets.
+- A matching revision reports full Health provenance only when `currentOwnedRevisions` energy-anchors that revision and its observed nutrients include every nutrient expected for the local meal. Macro-only or otherwise incomplete matches report Health plus pending.
 - Stale, mismatched, or absent owned revisions are replaced immediately with the complete latest local revision and marked Health plus pending.
 - Every stale and current contribution for the same meal is removed, so revision 1 plus revision 2 cannot double-count.
 - Unrelated and foreign readable Health samples remain in Fuel.
@@ -92,9 +95,9 @@ Focused Nutrition tests:
 xcodebuild -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncPlan2Task5Debug test -only-testing:HabitHealthSyncTests/NutritionTests
 ```
 
-Result bundle: `/private/tmp/HabitHealthSyncPlan2Task5Debug/Logs/Test/Test-HabitHealthSync-2026.07.13_22-41-36-+0800.xcresult`
+Result bundle: `/private/tmp/HabitHealthSyncPlan2Task5Debug/Logs/Test/Test-HabitHealthSync-2026.07.13_22-51-49-+0800.xcresult`
 
-Result: 54 passed, 0 failed, 0 skipped.
+Result: 55 passed, 0 failed, 0 skipped.
 
 Affected Dashboard domain/coordinator tests:
 
@@ -102,19 +105,19 @@ Affected Dashboard domain/coordinator tests:
 xcodebuild -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncPlan2Task5Debug test -only-testing:HabitHealthSyncTests/DashboardDomainTests
 ```
 
-Result bundle: `/private/tmp/HabitHealthSyncPlan2Task5Debug/Logs/Test/Test-HabitHealthSync-2026.07.13_22-33-13-+0800.xcresult`
+Result bundle: `/private/tmp/HabitHealthSyncPlan2Task5Debug/Logs/Test/Test-HabitHealthSync-2026.07.13_22-52-27-+0800.xcresult`
 
 Result: 77 passed, 0 failed, 0 skipped.
 
-Full unit target after the final fixture correction:
+Full unit target after the final provenance audit:
 
 ```sh
 xcodebuild -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncPlan2Task5Debug test -only-testing:HabitHealthSyncTests
 ```
 
-Result bundle: `/private/tmp/HabitHealthSyncPlan2Task5Debug/Logs/Test/Test-HabitHealthSync-2026.07.13_22-42-17-+0800.xcresult`
+Result bundle: `/private/tmp/HabitHealthSyncPlan2Task5Debug/Logs/Test/Test-HabitHealthSync-2026.07.13_22-53-15-+0800.xcresult`
 
-Result: 131 passed, 0 failed, 0 skipped.
+Result: 132 passed, 0 failed, 0 skipped.
 
 All unit and UI test bundles compiled:
 
@@ -190,6 +193,7 @@ The standard and Accessibility XXXL captures have no internal control or text co
 ## Self-Review
 
 - Raw snapshot totals and energy-anchored ownership remain unchanged while structured contributions add the information presentation needs.
+- Full Health provenance requires both the current energy anchor and complete expected nutrient observation; partial matching contributions remain visibly pending while local values fill the gaps.
 - Foreign Health values survive stale revision replacement, partial readability, and failed tombstone cleanup.
 - Local revision 2 is visible immediately over stale Health revision 1, including during suspended reads and after reconciliation failure.
 - Generation checks cover older reads, explicit reload, mutation, and cancellation; dashboard completion is independent.
