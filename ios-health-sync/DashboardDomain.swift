@@ -21,6 +21,12 @@ struct AppProfile: Codable, Equatable, Sendable {
     )
 }
 
+extension AppProfile {
+    func dailyNutrition(meals: [Meal]) -> DailyNutrition {
+        NutritionAggregator.local(meals: meals, goal: dailyCalorieGoal)
+    }
+}
+
 struct Habit: Identifiable, Codable, Equatable, Sendable {
     let id: String
     var name: String
