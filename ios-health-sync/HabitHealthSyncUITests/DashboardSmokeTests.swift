@@ -126,6 +126,137 @@ final class DashboardSmokeTests: XCTestCase {
         XCTAssertTrue(app.otherElements["today.fuel"].exists)
     }
 
+    func testQuestCompletionAndSleepNavigation() {
+        let app = launchFixtureDashboard()
+
+        app.tabBars.buttons["Quests"].tap()
+        app.buttons["Complete Morning walk"].tap()
+        XCTAssertTrue(app.staticTexts["1 day streak"].waitForExistence(timeout: 2))
+
+        app.tabBars.buttons["Sleep"].tap()
+        XCTAssertTrue(app.staticTexts["Observed continuity"].exists)
+        XCTAssertTrue(app.staticTexts["Sleep stages are descriptive estimates"].exists)
+    }
+
+    func testQuestCompletionCanBeReversed() {
+        let app = launchFixtureDashboard()
+        app.tabBars.buttons["Quests"].tap()
+
+        let complete = app.buttons["Complete Morning walk"]
+        XCTAssertTrue(complete.waitForExistence(timeout: 5))
+        complete.tap()
+        XCTAssertTrue(app.buttons["Uncomplete Morning walk"].waitForExistence(timeout: 3))
+        app.buttons["Uncomplete Morning walk"].tap()
+
+        XCTAssertTrue(app.staticTexts["0 day streak"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Complete Morning walk"].exists)
+    }
+
+    func testQuestAddEditArchiveAndInlineValidation() throws {
+        let app = launchFixtureDashboard()
+        app.tabBars.buttons["Quests"].tap()
+        app.buttons["quests.add"].tap()
+
+        let save = app.buttons["Save quest"]
+        XCTAssertTrue(save.waitForExistence(timeout: 3))
+        save.tap()
+        XCTAssertTrue(app.staticTexts["Name is required"].exists)
+        XCTAssertTrue(app.staticTexts["Category is required"].exists)
+
+        let name = app.textFields["quest.editor.name"]
+        let category = app.textFields["quest.editor.category"]
+        name.tap()
+        name.typeText("Evening stretch")
+        category.tap()
+        category.typeText("Recovery")
+        save.tap()
+
+        XCTAssertTrue(app.staticTexts["Evening stretch"].waitForExistence(timeout: 3))
+        app.buttons["Edit Evening stretch"].tap()
+        XCTAssertTrue(app.navigationBars["Edit quest"].waitForExistence(timeout: 3))
+        let editName = app.textFields["quest.editor.name"]
+        editName.tap()
+        editName.clearAndEnterText("Evening mobility")
+        app.buttons["Save quest"].tap()
+
+        XCTAssertTrue(app.staticTexts["Evening mobility"].waitForExistence(timeout: 3))
+        app.buttons["Edit Evening mobility"].tap()
+        app.buttons["Archive quest"].tap()
+        XCTAssertTrue(app.buttons["Confirm archive"].waitForExistence(timeout: 3))
+        app.buttons["Confirm archive"].tap()
+        XCTAssertFalse(app.staticTexts["Evening mobility"].waitForExistence(timeout: 1))
+        XCTAssertTrue(app.staticTexts["1 archived quest"].exists)
+    }
+
+    func testSleepShowsRequiredMeasurementsAndNeutralLanguage() {
+        let app = launchFixtureDashboard()
+        app.tabBars.buttons["Sleep"].tap()
+
+        for label in [
+            "Sleep score", "Coverage", "Confidence", "Duration",
+            "Observed continuity", "Regularity", "Timing", "Sleep stages",
+            "7-day schedule", "28-day schedule", "Neutral drivers"
+        ] {
+            XCTAssertTrue(app.staticTexts[label].waitForExistence(timeout: 3), "Missing Sleep label: \(label)")
+        }
+        XCTAssertTrue(app.staticTexts["Sleep stages are descriptive estimates"].exists)
+        XCTAssertTrue(app.staticTexts["Wearable estimate, not a medical assessment."].exists)
+    }
+
+    func testSleepMissingFixtureUsesNoDataWithoutMedicalClaims() {
+        let app = launchFixtureDashboard(extraArguments: ["-FixtureNoSleep"])
+        app.tabBars.buttons["Sleep"].tap()
+
+        XCTAssertTrue(app.otherElements["sleep.summary"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == 'No data'")).count >= 4)
+        XCTAssertTrue(app.staticTexts["Sleep stages are descriptive estimates"].exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'diagnos'")).firstMatch.exists)
+    }
+
+    func testMoreSavesSleepTargetRefreshesAndShowsDisclaimer() {
+        let app = launchFixtureDashboard()
+        app.tabBars.buttons["More"].tap()
+
+        XCTAssertTrue(app.otherElements["more.trends"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Refresh Health permissions and data"].exists)
+        XCTAssertTrue(app.staticTexts["For general wellness only. This app does not diagnose medical conditions."].exists)
+        app.buttons["Increase sleep target"].tap()
+        app.buttons["Save sleep target"].tap()
+        XCTAssertTrue(app.staticTexts["Sleep target saved"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.otherElements["more.sleepTarget"].value as? String, "8 hours 15 minutes")
+        app.buttons["Refresh Health permissions and data"].tap()
+        XCTAssertTrue(app.staticTexts["Dashboard is current"].waitForExistence(timeout: 5))
+    }
+
+    func testResetFixtureStoreDoesNotLeakAddedQuestsAcrossRelaunch() {
+        let app = launchFixtureDashboard()
+        app.tabBars.buttons["Quests"].tap()
+        app.buttons["quests.add"].tap()
+        app.textFields["quest.editor.name"].tap()
+        app.textFields["quest.editor.name"].typeText("Temporary quest")
+        app.textFields["quest.editor.category"].tap()
+        app.textFields["quest.editor.category"].typeText("Test")
+        app.buttons["Save quest"].tap()
+        XCTAssertTrue(app.staticTexts["Temporary quest"].waitForExistence(timeout: 3))
+
+        app.terminate()
+        app.launch()
+        app.tabBars.buttons["Quests"].tap()
+        XCTAssertTrue(app.staticTexts["Morning walk"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Temporary quest"].exists)
+    }
+
+    func testCaptureTask8VisualQA() throws {
+        try captureTask8Screenshots(suffix: "standard", extraArguments: [])
+        try captureTask8Screenshots(
+            suffix: "ax3",
+            extraArguments: [
+                "-UIPreferredContentSizeCategoryName",
+                "UICTContentSizeCategoryAccessibilityXXXL"
+            ]
+        )
+    }
+
     private func launchFixtureDashboard(extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-FixtureDashboard", "-ResetFixtureStore"] + extraArguments
@@ -147,5 +278,35 @@ final class DashboardSmokeTests: XCTestCase {
         let metric = app.otherElements[identifier]
         XCTAssertTrue(metric.waitForExistence(timeout: 5), "Missing metric: \(identifier)")
         return metric.value as? String
+    }
+
+    private func captureTask8Screenshots(suffix: String, extraArguments: [String]) throws {
+        let app = launchFixtureDashboard(extraArguments: extraArguments)
+        XCTAssertTrue(app.navigationBars["Good Day Guild"].waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.5)
+        try writeScreenshot(app.screenshot(), name: "task8-today-\(suffix).png")
+
+        for tab in ["Quests", "Sleep", "More"] {
+            app.tabBars.buttons[tab].tap()
+            XCTAssertTrue(app.navigationBars[tab].waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 0.5)
+            try writeScreenshot(app.screenshot(), name: "task8-\(tab.lowercased())-\(suffix).png")
+        }
+        app.terminate()
+    }
+
+    private func writeScreenshot(_ screenshot: XCUIScreenshot, name: String) throws {
+        try screenshot.pngRepresentation.write(to: URL(fileURLWithPath: "/private/tmp/\(name)"))
+    }
+}
+
+private extension XCUIElement {
+    func clearAndEnterText(_ text: String) {
+        guard let current = value as? String else {
+            typeText(text)
+            return
+        }
+        typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        typeText(text)
     }
 }

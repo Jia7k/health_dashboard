@@ -22,7 +22,7 @@ struct RootTabView: View {
                         .accessibilityLabel("Today")
                 }
 
-            UnavailableTabView(title: "Quests", systemImage: "checklist")
+            QuestsView(coordinator: coordinator)
                 .tag(AppTab.quests)
                 .tabItem {
                     Label("Quests", systemImage: "checklist")
@@ -36,20 +36,21 @@ struct RootTabView: View {
                         .accessibilityLabel("Meal")
                 }
 
-            UnavailableTabView(title: "Sleep", systemImage: "moon.stars.fill")
+            SleepView(coordinator: coordinator)
                 .tag(AppTab.sleep)
                 .tabItem {
                     Label("Sleep", systemImage: "moon.stars.fill")
                         .accessibilityLabel("Sleep")
                 }
 
-            UnavailableTabView(title: "More", systemImage: "ellipsis.circle")
+            MoreView(coordinator: coordinator)
                 .tag(AppTab.more)
                 .tabItem {
                     Label("More", systemImage: "ellipsis.circle")
                         .accessibilityLabel("More")
                 }
         }
+        .stableTabBarPresentation()
         .tint(.mint)
         .toolbarBackground(.visible, for: .tabBar)
         .preferredColorScheme(.dark)
@@ -81,19 +82,13 @@ struct RootTabView: View {
     }
 }
 
-private struct UnavailableTabView: View {
-    let title: String
-    let systemImage: String
-
-    var body: some View {
-        NavigationStack {
-            ContentUnavailableView(
-                title,
-                systemImage: systemImage,
-                description: Text("Not available yet.")
-            )
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
+private extension View {
+    @ViewBuilder
+    func stableTabBarPresentation() -> some View {
+        if #available(iOS 26.0, *) {
+            tabBarMinimizeBehavior(.never)
+        } else {
+            self
         }
     }
 }

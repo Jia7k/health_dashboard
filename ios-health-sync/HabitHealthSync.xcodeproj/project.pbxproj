@@ -29,6 +29,9 @@
 		3C6000032C46000600000001 /* FixtureHealthRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C6000062C46000600000001 /* FixtureHealthRepository.swift */; };
 		3C7000012C47000700000001 /* RootTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C7000032C47000700000001 /* RootTabView.swift */; };
 		3C7000022C47000700000001 /* TodayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C7000042C47000700000001 /* TodayView.swift */; };
+		3C8000012C48000800000001 /* QuestsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C8000042C48000800000001 /* QuestsView.swift */; };
+		3C8000022C48000800000001 /* SleepView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C8000052C48000800000001 /* SleepView.swift */; };
+		3C8000032C48000800000001 /* MoreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C8000062C48000800000001 /* MoreView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -58,6 +61,9 @@
 		3C6000062C46000600000001 /* FixtureHealthRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FixtureHealthRepository.swift; sourceTree = "<group>"; };
 		3C7000032C47000700000001 /* RootTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootTabView.swift; sourceTree = "<group>"; };
 		3C7000042C47000700000001 /* TodayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodayView.swift; sourceTree = "<group>"; };
+		3C8000042C48000800000001 /* QuestsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestsView.swift; sourceTree = "<group>"; };
+		3C8000052C48000800000001 /* SleepView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleepView.swift; sourceTree = "<group>"; };
+		3C8000062C48000800000001 /* MoreView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoreView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -115,6 +121,9 @@
 				3C6000062C46000600000001 /* FixtureHealthRepository.swift */,
 				3C7000032C47000700000001 /* RootTabView.swift */,
 				3C7000042C47000700000001 /* TodayView.swift */,
+				3C8000042C48000800000001 /* QuestsView.swift */,
+				3C8000052C48000800000001 /* SleepView.swift */,
+				3C8000062C48000800000001 /* MoreView.swift */,
 				3C3000062C43000300000001 /* dashboard-parity.json */,
 				2B1010152C41000100000001 /* LocalWebAppClient.swift */,
 				2B1010172C41000100000001 /* Info.plist */,
@@ -304,6 +313,9 @@
 				3C6000032C46000600000001 /* FixtureHealthRepository.swift in Sources */,
 				3C7000012C47000700000001 /* RootTabView.swift in Sources */,
 				3C7000022C47000700000001 /* TodayView.swift in Sources */,
+				3C8000012C48000800000001 /* QuestsView.swift in Sources */,
+				3C8000022C48000800000001 /* SleepView.swift in Sources */,
+				3C8000032C48000800000001 /* MoreView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
