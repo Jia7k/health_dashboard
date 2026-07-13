@@ -83,10 +83,17 @@ test("rejects inverted calorie ranges", () => {
 
 test("recalculates totals from item values", () => {
   const value = validEstimate();
-  value.totals.calories.best = 9_999;
+  value.totals.calories = { lower: 500, best: 9_999, upper: 10_000 };
   const result = validateMealEstimate(value);
   assert.equal(result.ok, true);
   assert.equal(result.value.totals.calories.best, 640);
+});
+
+test("rejects an inverted supplied total calorie range", () => {
+  const value = validEstimate();
+  value.totals.calories = { lower: 500, best: 400, upper: 600 };
+
+  assert.equal(validateMealEstimate(value).ok, false);
 });
 
 test("recalculates every calorie bound and macro total", () => {

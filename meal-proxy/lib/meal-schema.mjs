@@ -169,6 +169,10 @@ export function validateMealEstimate(candidate, expectedRequestId) {
     return { ok: false, errors: [{ message: "item calorie ranges must be ordered" }] };
   }
 
+  if (!hasOrderedCalories(candidate.totals)) {
+    return { ok: false, errors: [{ message: "meal calorie range must be ordered" }] };
+  }
+
   const value = structuredClone(candidate);
   value.totals = recalculateMealTotals(value.items);
   if (!hasBoundedTotals(value.totals)) {
