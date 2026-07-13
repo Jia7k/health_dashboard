@@ -18,6 +18,10 @@ The independent re-review was taken over from clean `0890d44`, again preserving 
 
 - `a2bb04b880f64188d4c3dcfee11346594a641eaa fix: harden Task 5 meal reconciliation`
 
+The adjudicated follow-up review was taken over from clean `a486a2e`, preserving all prior work and unrelated files. Its production/test fix is:
+
+- `176aa0a82ad706d3ab5432773aebdf5af555e8d8 fix: address Task 5 nutrition review findings`
+
 ## Original Task 5 RED Evidence
 
 The original Step 2 result bundle is not recoverable. Base `2b95df6` is recoverable and has the expected pre-Task 5 state: `RootTabView` intercepted Meal with `Meal entry unavailable`, while the Meal tab itself rendered `Color.clear`. The planned manual-entry flow therefore could not reach `Manual Entry` or update Fuel.
@@ -56,6 +60,17 @@ The re-review identified five remaining defects. Each root behavior received a f
 
 Two stale UI assertions exposed by the stronger behavior were narrowed, not weakened: deletion now checks that the active meal row UUID disappears while the intentionally visible cleanup row remains, and the More identifier query is independent of SwiftUI's runtime accessibility element type. Boundary labels assert the localized `10,000`/`12,000` values rendered by SwiftUI.
 
+## Adjudicated Follow-Up RED
+
+The final adjudication accepted three Task 5 defects. Each behavior was driven from focused RED before its production change:
+
+- Focus-only virtual ranges: three focused state selectors exited 65 in `/private/tmp/HabitHealthSyncTask5Review3/Logs/Test/Test-HabitHealthSync-2026.07.14_00-25-38-+0800.xcresult`. `testVirtualCalorieRangeFocusWithoutTypingKeepsFollowingBest` failed because focus alone changed `overrideValue` from `nil` to `""`, and a later Best value could not flow through.
+- Snapshot query context: the two new local-day/time-zone selectors exited 65 in `Test-HabitHealthSync-2026.07.14_00-30-48-+0800.xcresult`. Compilation failed on the missing `nutritionTimeZone` injection, proving the coordinator had no captured query context to key its cached snapshot.
+- Persistence validation: the three boundary selectors exited 65 in `Test-HabitHealthSync-2026.07.14_00-32-48-+0800.xcresult`. Negative aggregate lower calories and malformed item ranges were accepted, while the positive Best 10,000 / Upper 12,000 control already passed.
+- Rapid runtime replacement: after the initial focus-only state correction, the exact primary UI selector exited 65 in `Test-HabitHealthSync-2026.07.14_00-38-06-+0800.xcresult`; the result reported `550650`/`780650` instead of `550`/`780`. The deterministic sequential-callback unit test then exited 65 in `Test-HabitHealthSync-2026.07.14_00-40-27-+0800.xcresult`, reproducing the number-pad callback sequence `5650`, `55650`, `550650` before the edit-session fix.
+
+The early focused bundles were later rotated by Xcode's result retention, but their paths and failures above were captured when each RED ran. No historical original Task 5 RED was recreated or claimed.
+
 ## Review Resolution
 
 ### Structured Health Snapshot
@@ -89,6 +104,8 @@ The app launch dependencies still construct and retain one shared `MealHealthKit
 - `MealStoring.tombstones()` reloads every retained deletion authority. Reconciled tombstones remain suppressed indefinitely, so a newer Health revision cannot resurrect a deleted local meal.
 - Persisted reconciliation success or failure reloads before a new dietary read begins, so failed rows and Retry are immediate even when that read suspends.
 - Dashboard refresh completion no longer awaits the dietary read.
+- Every accepted dietary snapshot is stored with the exact canonical meal date and captured `TimeZone` used to parse its Health query date.
+- Local reload uses a cached Health snapshot only when both the selected meal date and current local time-zone context match. A failed replacement read therefore cannot publish an older day or time zone against current local meals.
 - Refresh, foreground, and relaunch enqueue all `pendingHealthKitMeals`, including active revisions and tombstones.
 - The coordinator keeps at most one reconciliation task per meal ID; repeated refreshes do not create duplicate queues.
 - Pending tombstones from every date are visible in Meal history with meal identity, date, persisted error, and `Retry deletion`; More counts all of them. Active confirmed-but-pending and failed revisions both expose Retry.
@@ -96,13 +113,20 @@ The app launch dependencies still construct and retain one shared `MealHealthKit
 ### Editor And More
 
 - Untouched lower/upper fields still display Best virtually.
-- A small range-field state arms the virtual Best value on first focus. Its binding setter synchronously removes that virtual text from the first keyboard update whether iOS inserts before, after, or through the displayed value.
+- Focus arms the virtual Best value without materializing an override. An unchanged binding callback remains virtual, and focus then blur without typing continues to follow later Best changes.
+- The binding setter removes virtual text from every rapid callback in the active edit session, whether iOS inserts before, after, or through the displayed value. Blur clears the strip token without changing the explicit override.
 - Explicit lower/upper values survive later Best edits.
 - Best remains `1...10,000`; manual lower/upper values accept domain-valid nonnegative integers beyond 10,000. Unparsable and negative values show `Lower and upper calories must be whole numbers of 0 or more`.
 - The boundary flow verifies Best 10,000 and Upper 12,000.
 - Edit coverage verifies stable meal/item UUIDs, explicit range preservation, and exactly one revision increment.
 - More renders local Meal sync independently of `DashboardSnapshot`, and includes pending deletion failures/pending cleanup in its summary.
 - All five tabs remain concrete and stable: Today, Quests, Meal, Sleep, and More.
+
+### Persistence Boundary And Deferrals
+
+- `Meal.validate` now requires nonnegative, ordered aggregate and item calorie ranges. Confirmed Best remains `1...10,000`, while domain-valid manual Lower/Upper values such as 12,000 remain accepted.
+- Task 5 continues to consume and display only an optional persisted `dailyCalorieGoal`. The user-entered goal control is explicitly deferred to Plan 2 Task 6, whose brief produces that value.
+- The missing original Task 5 RED artifact remains historical and unrecoverable. Plan 1 full-gate verification remains assigned to Task 7; neither item was fabricated or pulled into this fix.
 
 ## Re-Review GREEN Evidence
 
@@ -185,6 +209,45 @@ Remaining bounded GREEN bundles:
 
 Runtime total: 7 passed, 0 failed, 0 skipped across the final bounded invocations.
 
+## Adjudicated Follow-Up GREEN Evidence
+
+All follow-up commands used `/private/tmp/HabitHealthSyncTask5Review3` and simulator `E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1`.
+
+Focused query-context and persistence-boundary selectors:
+
+```sh
+xcodebuild test -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncTask5Review3 -only-testing:HabitHealthSyncTests/NutritionTests/testDietarySnapshotDoesNotCrossSelectedLocalDayWhenReplacementReadFails -only-testing:HabitHealthSyncTests/NutritionTests/testDietarySnapshotRequiresMatchingLocalTimeZoneContext -only-testing:HabitHealthSyncTests/NutritionTests/testMealValidationRejectsNegativeAggregateCalories -only-testing:HabitHealthSyncTests/NutritionTests/testMealValidationRejectsMalformedItemCalorieRanges -only-testing:HabitHealthSyncTests/NutritionTests/testMealValidationAllowsConfirmedBestTenThousandAndManualUpperTwelveThousand
+```
+
+Result: 5 passed, 0 failed, 0 skipped in `/private/tmp/HabitHealthSyncTask5Review3/Logs/Test/Test-HabitHealthSync-2026.07.14_00-52-12-+0800.xcresult`.
+
+Final focused range-state selectors: 4 passed, 0 failed, 0 skipped in `Test-HabitHealthSync-2026.07.14_00-41-22-+0800.xcresult` before later result rotation.
+
+Final broader suites:
+
+- `-only-testing:HabitHealthSyncTests/NutritionTests`: 69 passed, 0 failed, 0 skipped in `Test-HabitHealthSync-2026.07.14_00-44-54-+0800.xcresult`.
+- `-only-testing:HabitHealthSyncTests/DashboardDomainTests`: 77 passed, 0 failed, 0 skipped in `Test-HabitHealthSync-2026.07.14_00-45-16-+0800.xcresult`.
+- `-only-testing:HabitHealthSyncTests`: 146 passed, 0 failed, 0 skipped in `Test-HabitHealthSync-2026.07.14_00-47-21-+0800.xcresult`.
+
+One preceding unchanged full-unit attempt recorded 145 passes and one `waitUntilNutrition` timeout in `testRepeatedRefreshKeepsOneCoordinatorReconciliationTaskPerPendingMeal` at `Test-HabitHealthSync-2026.07.14_00-45-41-+0800.xcresult`. The selector immediately passed alone in `Test-HabitHealthSync-2026.07.14_00-47-02-+0800.xcresult`, and the unchanged full target then passed 146/146.
+
+Required bounded UI selectors:
+
+- `testManualMealUpdatesFuelWithoutNetwork`: 1 passed in `Test-HabitHealthSync-2026.07.14_00-41-42-+0800.xcresult` before later result rotation.
+- `testBestCaloriesPopulateUntouchedRangeDefaultsAndValidationIsInline`: 1 passed in `Test-HabitHealthSync-2026.07.14_00-42-56-+0800.xcresult`.
+- `testUntouchedRangeFocusAndBlurKeepsFollowingBest`: 1 passed in `Test-HabitHealthSync-2026.07.14_00-43-49-+0800.xcresult`.
+
+The recurring `DebuggerVersionStore` / `no debugger version` lines were warnings only; all three commands were polled through exit code 0 and their xcresult summaries each reported one pass.
+
+Compile gates:
+
+```sh
+xcodebuild -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,id=E7692C45-0DD5-4FDA-BCF3-8B3DC29199A1' -derivedDataPath /private/tmp/HabitHealthSyncTask5Review3 build-for-testing
+xcodebuild -quiet -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath /private/tmp/HabitHealthSyncTask5Review3 build CODE_SIGNING_ALLOWED=NO SWIFT_STRICT_CONCURRENCY=complete
+```
+
+Both exited 0 without diagnostics. Final `git diff --check` passed.
+
 ## Visual Review
 
 Inspected at original resolution:
@@ -225,11 +288,16 @@ The standard and Accessibility XXXL captures have no internal control or text co
 - Pending deletion cleanup spans all dates and exposes meal identity, date, error, and Retry while More counts the same durable queue.
 - The shared Task 4 reconciler remains the only reconciler and still owns per-meal serialization.
 - Best-first replacement is synchronous under the concrete iOS insertion behavior; high manual bounds, UUID stability, one-step revision advance, More without dashboard data, and five tabs are directly covered.
+- Focus-only range fields remain virtual across blur, while rapid sequential number-pad callbacks are stripped for the active edit session and explicit values remain durable.
+- Cached dietary Health data is query-context keyed and cannot cross a selected local day or local time-zone change, including after a replacement read failure.
+- Aggregate and per-item calorie ranges are nonnegative and ordered at the persistence boundary without imposing a low manual Upper cap.
+- Task 6's calorie-goal entry control and Task 7's Plan 1 full gate remain outside Task 5 as adjudicated.
 - Saturating integer arithmetic covers local totals, foreign totals, owned subtraction/re-addition, and uncertainty offsets without trapping.
 - Fixture launches remain in-memory and do not call live HealthKit.
 - No signing, entitlements, xcuserdata, server code, live Health data, repository data, or unrelated files changed.
 
 ## Concerns
 
-- No Task 5 review concern remains open. The simulator emitted a debugger-version warning during UI launches, but all seven bounded selectors reached actual passing results.
+- No adjudicated Task 5 review concern remains open. The simulator emitted a debugger-version warning during UI launches, but every required follow-up selector reached an actual passing result.
+- One full-unit attempt had a transient two-second reconciliation wait timeout; the selector and unchanged 146-test target both passed immediately afterward. No test timeout or assertion was weakened.
 - Signed real-device HealthKit authorization and sample acceptance remain the planned Task 7 gate; simulator fixtures cannot prove device authorization behavior.
