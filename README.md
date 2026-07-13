@@ -1,10 +1,20 @@
 # The Good Day Guild
 
-The Good Day Guild is a private, local-first habit and Apple Health dashboard. Habits become quests, intentional quest completion earns XP, and imported Health data provides sleep, movement, and personal trend context.
+The Good Day Guild is a private, local-first habit and Apple Health dashboard. The native iPhone app is the primary experience: it opens to Daily Command, turns habits into quests, awards XP only for intentional completion, and analyzes Health data for sleep, movement, recovery, and personal trends.
 
-No account or cloud service is used. The web app stores its main data as JSON files on this Mac. The iPhone companion sends summaries directly to the Mac over the local network.
+No account or cloud service is used. The iPhone owns its profile, quests, completion history, Health-derived dashboard, and cache locally; it does not require the Mac server. The separate web app remains available and stores its own data as JSON files on the Mac.
 
 > **Wellness only:** Sleep Score, Recovery Context, stage charts, heart trends, and habit associations are descriptive wellness tools. They are not clinically validated, do not diagnose or assess disease, do not prescribe treatment, and must not be used as medical or exercise clearance.
+
+## Native iPhone app
+
+Build `ios-health-sync/HabitHealthSync.xcodeproj` and run the **HabitHealthSync** scheme on an iPhone 17 Pro simulator or a connected iPhone. The first screen is the native Daily Command dashboard with Today, Quests, Meal, Sleep, and More tabs. Meal is reserved for a later plan. Today, quests, profile, sleep, trends, Health refresh, and the last valid dashboard all work without starting Node or connecting to the Mac.
+
+Production launch requests read-only Health authorization before a 120-day summary refresh. Launch, foreground activation, Today manual refresh, and More's permission/data refresh share one coalescing coordinator path. The accepted Health history range remains 1 to 180 days. A valid local cache is displayed while Health refreshes and remains available if refresh fails or the phone is offline; stale or selected-date-missing work cannot replace a newer valid generation.
+
+The iPhone stores its profile, sleep target, quests, historical active-quest snapshots, and completions in local SwiftData with CloudKit disabled. Health-derived personal data is not stored in iCloud. Simulator fixture launches use synthetic Health records plus isolated in-memory persistence/cache: `-FixtureDashboard` is standard, `-ResetFixtureStore` reseeds quests, `-FixtureMissingActivity` exposes missing movement, and `-FixtureNoSleep` exposes the Sleep missing-data view. Fixture foreground refresh never requests HealthKit authorization.
+
+For Health permission recovery, review **Good Day Guild** under the Health app's profile/privacy **Apps and Services** area, then use **More > Refresh Health permissions and data**. Apple may vary those menu labels. See [`ios-health-sync/README.md`](ios-health-sync/README.md) for exact simulator arguments, offline/cache semantics, build commands, and physical-device acceptance steps.
 
 ## Start the web app
 
@@ -205,9 +215,9 @@ Resting, daily average, and sleeping heart rate are described only as `below`, `
 
 Aortic valve regurgitation is handled only through this personal-baseline heart-rate wording. The app does not ask for or infer valve-disease severity, diagnosis, cardiovascular risk, treatment needs, or exercise safety. The condition does not change Sleep Score, activity calculations, quests, XP, levels, or any other scoring behavior. Medical decisions and exercise clearance belong with a qualified clinician who knows the person's history.
 
-## iPhone Health sync
+## iPhone Health and web-import compatibility
 
-The companion requests read-only access; it never writes to Apple Health. It currently requests:
+The native app requests read-only access; it never writes to Apple Health. It currently requests:
 
 - Sleep Analysis, mapped to in bed, awake, Core, Deep, REM, and asleep-unspecified intervals.
 - Step Count and Active Energy Burned as daily cumulative totals.
@@ -217,23 +227,19 @@ The companion requests read-only access; it never writes to Apple Health. It cur
 - Heart Rate Variability (SDNN) as a median during the main sleep interval, in milliseconds.
 - Workouts read access. The current app does not upload workout records or workout details; its `exerciseMinutes` value comes from Apple Exercise Time.
 
-Sleep is queried from 18:00 on the previous day through 18:00 on the target day. The iPhone uploads one canonical end-dated record so calendar-day activity remains correct. The web app reconstructs sleep episodes on read and derives a separate analytical sleep day without rewriting the raw imported record: an episode starting at or before 08:00 local time belongs to the previous local date, while a later start belongs to the current local date. Overlapping producers are not added together: the source with the best detailed-stage coverage is selected. The longest sleep episode is main sleep, and additional episodes of at least 20 minutes are naps. Timestamped naps use their own start time; naps with unavailable timing remain on their canonical date, independently of main sleep.
+Sleep is queried from 18:00 on the previous day through 18:00 on the target day. In the repository's web-import compatibility model, the iPhone uploads one canonical end-dated record so calendar-day activity remains correct. The web app reconstructs sleep episodes on read and derives a separate analytical sleep day without rewriting the raw imported record: an episode starting at or before 08:00 local time belongs to the previous local date, while a later start belongs to the current local date. Overlapping producers are not added together: the source with the best detailed-stage coverage is selected. The longest sleep episode is main sleep, and additional episodes of at least 20 minutes are naps. Timestamped naps use their own start time; naps with unavailable timing remain on their canonical date, independently of main sleep.
 
-The companion uploads daily summary values plus the selected source's stage names and interval timestamps. Large ranges are encoded into request bodies no larger than 900,000 bytes and uploaded one at a time. HealthKit objects and Health source/device identifiers are not uploaded. See [`ios-health-sync/README.md`](ios-health-sync/README.md) for setup, the complete permission list, and troubleshooting.
+The native dashboard performs its direct analysis on the iPhone and does not need this import path or a running Mac server. The existing web transport accepts daily summary values plus selected stage names and interval timestamps; HealthKit objects and Health source/device identifiers are not part of that format.
 
-### Exact 120-day backfill or resync
+### Native 120-day refresh
 
-1. On the Mac, run `npm run start:lan` and leave it running.
-2. Put the Mac and iPhone on the same trusted local network.
-3. Build and run `ios-health-sync/HabitHealthSync.xcodeproj` on the iPhone using an Apple signing team and the HealthKit capability.
-4. In the iPhone app, replace the prefilled `Import endpoint` with the exact endpoint printed by the Mac. Do not use `127.0.0.1` on a physical iPhone.
-5. Confirm the stepper reads **120 days**. The companion starts at 120 days and accepts 1 to 180 days. The endpoint and day count are not persisted, so confirm both after relaunching the companion. Use a smaller range only when troubleshooting.
-6. Tap **Test server connection**. Continue only after `Connected to the web app. Ready to sync.` appears.
-7. Tap **Request Health access and sync**. On the first run, allow local-network access and grant the desired read permissions in Apple's Health sheet.
-8. Leave both apps open while the status moves through permission, reading, upload, and finally `Imported N days into the web app.`
-9. In the Mac dashboard, use **Refresh dashboard** or reload the page.
+1. Build and run `ios-health-sync/HabitHealthSync.xcodeproj` on an unlocked iPhone using the checked-in team, bundle identifier, and HealthKit capability.
+2. Approve the desired read categories in Apple's Health sheet. The first real refresh requests authorization before summaries.
+3. Keep the app open for its 120-day default read. The accepted range is 1 to 180 days.
+4. Use Today refresh, foreground the app, or tap **More > Refresh Health permissions and data** for a later refresh. Overlapping triggers coalesce.
+5. Force quit and relaunch to inspect the local profile, quests, entries, and last-valid-dashboard cache while the Mac server remains stopped.
 
-Repeat steps 4-9 to resync after changing Health permissions or after Health data changes, confirming 120 days after relaunch. Use a smaller range only when troubleshooting. Matching dates are replaced and nonmatching dates are preserved.
+An episode starting at `07:59:59` or `08:00:00` belongs to the previous analytical sleep day; `08:00:01` belongs to the current day. Resting, daily-average, and sleeping heart context is personal-baseline-only, never a population classification. These are descriptive wellness outputs, not diagnosis, medical advice, or exercise clearance.
 
 ## Export and reset
 
@@ -267,6 +273,12 @@ xcrun swiftc -warnings-as-errors ios-health-sync/SleepWindowAnalyzer.swift tests
 
 xcrun swiftc -warnings-as-errors ios-health-sync/HealthSummary.swift tests/HealthSummaryCompatibilityTests.swift -o /private/tmp/HealthSummaryCompatibilityTests
 /private/tmp/HealthSummaryCompatibilityTests
+```
+
+Run the full native unit and UI scheme on the required simulator:
+
+```bash
+xcodebuild test -project ios-health-sync/HabitHealthSync.xcodeproj -scheme HabitHealthSync -destination 'platform=iOS Simulator,OS=latest,name=iPhone 17 Pro'
 ```
 
 Build the generic iOS device target without code signing:

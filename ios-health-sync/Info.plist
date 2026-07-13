@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Habit Health Sync</string>
+	<string>Good Day Guild</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -23,7 +23,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Habit Health Tracker reads sleep stages, activity, workouts, heart rate, and heart-rate variability to create local wellness summaries and personal trends.</string>
+	<string>Good Day Guild reads sleep, activity, workouts, heart rate, and heart-rate variability for direct local analysis of your personal trends and wellness dashboard on this iPhone. It does not diagnose conditions or provide medical advice.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Habit Health Tracker sends Health summaries to your local web app on this network.</string>
 	<key>NSAppTransportSecurity</key>

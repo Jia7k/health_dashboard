@@ -10,6 +10,7 @@ struct RootTabView: View {
     }
 
     @ObservedObject var coordinator: AppCoordinator
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selection: AppTab = .today
     @State private var showsMealUnavailable = false
 
@@ -61,6 +62,11 @@ struct RootTabView: View {
         }
         .task {
             await coordinator.refresh()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                coordinator.applicationDidEnterForeground()
+            }
         }
     }
 

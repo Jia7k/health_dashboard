@@ -16,6 +16,8 @@ final class AppCoordinator: ObservableObject {
     private var lastSuccessfulAt: Date?
     private var refreshTask: Task<Void, Never>?
     private var refreshToken: UInt64 = 0
+    private var foregroundRefreshTask: Task<Void, Never>?
+    private var foregroundRefreshToken: UInt64 = 0
 
     init(
         health: any HealthDataProviding,
@@ -68,10 +70,31 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
+    func applicationDidEnterForeground() {
+        guard foregroundRefreshTask == nil else { return }
+
+        foregroundRefreshToken &+= 1
+        let token = foregroundRefreshToken
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.refresh()
+            self.finishForegroundRefresh(token: token)
+        }
+        foregroundRefreshTask = task
+    }
+
     func cancelRefresh() {
+        foregroundRefreshToken &+= 1
+        foregroundRefreshTask?.cancel()
+        foregroundRefreshTask = nil
         refreshToken &+= 1
         refreshTask?.cancel()
         refreshTask = nil
+    }
+
+    private func finishForegroundRefresh(token: UInt64) {
+        guard foregroundRefreshToken == token else { return }
+        foregroundRefreshTask = nil
     }
 
     private func performRefresh(token: UInt64) async {

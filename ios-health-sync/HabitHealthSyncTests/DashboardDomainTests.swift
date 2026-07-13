@@ -1496,6 +1496,102 @@ final class DashboardDomainTests: XCTestCase {
     }
 
     @MainActor
+    func testForegroundRefreshIsDeduplicatedAndUsesOneHundredTwentyDays() async throws {
+        let health = ControlledHealthRepository()
+        let coordinator = AppCoordinator(
+            health: health,
+            store: try SwiftDataAppStore.inMemory(),
+            cache: MemoryDashboardCache(),
+            launchArguments: [],
+            selectedDate: { "2026-07-13" }
+        )
+
+        coordinator.applicationDidEnterForeground()
+        coordinator.applicationDidEnterForeground()
+        await health.waitUntilRequested(dayCount: 120, occurrence: 1)
+
+        let authorizationRequestCount = await health.authorizationRequestCount
+        let requestedDayCounts = await health.requestedDayCounts
+        XCTAssertEqual(authorizationRequestCount, 1)
+        XCTAssertEqual(requestedDayCounts, [120])
+        await health.resumeRequest(occurrence: 1, with: .success([
+            healthSummary(date: "2026-07-13", sleepMinutes: 480)
+        ]))
+    }
+
+    @MainActor
+    func testForegroundDuringManualRefreshDoesNotDuplicateHealthRequest() async throws {
+        let health = ControlledHealthRepository()
+        let coordinator = AppCoordinator(
+            health: health,
+            store: try SwiftDataAppStore.inMemory(),
+            cache: MemoryDashboardCache(),
+            launchArguments: [],
+            selectedDate: { "2026-07-13" }
+        )
+
+        let manual = Task { await coordinator.refresh() }
+        await health.waitUntilRequested(dayCount: 120, occurrence: 1)
+        coordinator.applicationDidEnterForeground()
+        await Task.yield()
+
+        let authorizationRequestCount = await health.authorizationRequestCount
+        let requestedDayCounts = await health.requestedDayCounts
+        XCTAssertEqual(authorizationRequestCount, 1)
+        XCTAssertEqual(requestedDayCounts, [120])
+        await health.resumeRequest(occurrence: 1, with: .success([
+            healthSummary(date: "2026-07-13", sleepMinutes: 480)
+        ]))
+        await manual.value
+    }
+
+    @MainActor
+    func testCancellationAllowsLaterForegroundRefresh() async throws {
+        let health = ControlledHealthRepository()
+        let coordinator = AppCoordinator(
+            health: health,
+            store: try SwiftDataAppStore.inMemory(),
+            cache: MemoryDashboardCache(),
+            launchArguments: [],
+            selectedDate: { "2026-07-13" }
+        )
+
+        coordinator.applicationDidEnterForeground()
+        await health.waitUntilRequested(dayCount: 120, occurrence: 1)
+        coordinator.cancelRefresh()
+        coordinator.applicationDidEnterForeground()
+        await health.waitUntilRequested(dayCount: 120, occurrence: 2)
+
+        let requestedDayCounts = await health.requestedDayCounts
+        XCTAssertEqual(requestedDayCounts, [120, 120])
+        await health.resumeRequest(occurrence: 2, with: .success([
+            healthSummary(date: "2026-07-13", sleepMinutes: 480)
+        ]))
+    }
+
+    @MainActor
+    func testFixtureModeForegroundRefreshNeverAuthorizesLiveHealth() async throws {
+        let live = ControlledHealthRepository(authorizationError: TestDashboardError.authorization)
+        let coordinator = AppCoordinator(
+            health: live,
+            store: try SwiftDataAppStore.inMemory(),
+            cache: MemoryDashboardCache(),
+            launchArguments: ["-FixtureDashboard"]
+        )
+
+        coordinator.applicationDidEnterForeground()
+        for _ in 0..<100 where coordinator.snapshot == nil {
+            await Task.yield()
+        }
+
+        let authorizationRequestCount = await live.authorizationRequestCount
+        let requestedDayCounts = await live.requestedDayCounts
+        XCTAssertEqual(authorizationRequestCount, 0)
+        XCTAssertTrue(requestedDayCounts.isEmpty)
+        XCTAssertEqual(coordinator.snapshot?.health?.source, "fixture")
+    }
+
+    @MainActor
     func testCancelledRefreshCleansUpAndAllowsLaterRetry() async throws {
         let health = ControlledHealthRepository()
         let coordinator = AppCoordinator(
