@@ -6,6 +6,12 @@ private struct IndexedTaskOutput<Value: Sendable>: Sendable {
     let value: Value
 }
 
+private struct DietaryQuantityDescriptor {
+    let nutrient: DietaryNutrient
+    let identifier: HKQuantityTypeIdentifier
+    let unit: HKUnit
+}
+
 struct CumulativeQuantityObservation: Equatable, Sendable {
     let value: Double
     let observed: Bool
@@ -65,6 +71,36 @@ final class HealthKitClient: @unchecked Sendable {
     private let store = HKHealthStore()
     private let calendar = Calendar.current
 
+    private var dietaryQuantityDescriptors: [DietaryQuantityDescriptor] {
+        [
+            DietaryQuantityDescriptor(
+                nutrient: .energy,
+                identifier: .dietaryEnergyConsumed,
+                unit: .kilocalorie()
+            ),
+            DietaryQuantityDescriptor(
+                nutrient: .protein,
+                identifier: .dietaryProtein,
+                unit: .gram()
+            ),
+            DietaryQuantityDescriptor(
+                nutrient: .carbohydrate,
+                identifier: .dietaryCarbohydrates,
+                unit: .gram()
+            ),
+            DietaryQuantityDescriptor(
+                nutrient: .fat,
+                identifier: .dietaryFatTotal,
+                unit: .gram()
+            ),
+            DietaryQuantityDescriptor(
+                nutrient: .fibre,
+                identifier: .dietaryFiber,
+                unit: .gram()
+            )
+        ]
+    }
+
     private var readTypes: Set<HKObjectType> {
         var types = Set<HKObjectType>()
 
@@ -79,6 +115,18 @@ final class HealthKitClient: @unchecked Sendable {
             HKObjectType.workoutType()
         ].compactMap { $0 }.forEach { types.insert($0) }
 
+        dietaryQuantityDescriptors
+            .compactMap { HKObjectType.quantityType(forIdentifier: $0.identifier) }
+            .forEach { types.insert($0) }
+
+        return types
+    }
+
+    private var writeTypes: Set<HKSampleType> {
+        var types = Set<HKSampleType>()
+        dietaryQuantityDescriptors
+            .compactMap { HKObjectType.quantityType(forIdentifier: $0.identifier) }
+            .forEach { types.insert($0) }
         return types
     }
 
@@ -87,7 +135,20 @@ final class HealthKitClient: @unchecked Sendable {
             throw HealthKitSyncError.healthDataUnavailable
         }
 
-        try await store.requestAuthorization(toShare: [], read: readTypes)
+        try await store.requestAuthorization(toShare: writeTypes, read: readTypes)
+    }
+
+    func dietarySnapshot(for date: Date) async throws -> DietaryHealthSnapshot {
+        var references: [DietarySampleReference] = []
+        for descriptor in dietaryQuantityDescriptors {
+            references.append(contentsOf: try await dietarySamples(descriptor, for: date))
+        }
+
+        return DietaryHealthSnapshot(
+            totals: dietaryTotals(from: references),
+            hasAnySamples: !references.isEmpty,
+            currentOwnedRevisions: currentOwnedRevisions(in: references)
+        )
     }
 
     func summariesForRecentDays(_ count: Int) async throws -> [HealthSummary] {
@@ -201,6 +262,103 @@ final class HealthKitClient: @unchecked Sendable {
             }
             return query
         }
+    }
+
+    private func dietarySamples(
+        _ descriptor: DietaryQuantityDescriptor,
+        for date: Date
+    ) async throws -> [DietarySampleReference] {
+        guard let type = HKObjectType.quantityType(forIdentifier: descriptor.identifier) else {
+            return []
+        }
+        let predicate = dayPredicate(for: date)
+
+        return try await executeQuery { state in
+            let query = HKSampleQuery(
+                sampleType: type,
+                predicate: predicate,
+                limit: HKObjectQueryNoLimit,
+                sortDescriptors: nil
+            ) { _, samples, error in
+                if let error {
+                    if self.isNoDataError(error) {
+                        state.resume(returning: [])
+                        return
+                    }
+                    state.resume(throwing: error)
+                    return
+                }
+
+                let references = (samples as? [HKQuantitySample] ?? []).compactMap { sample -> DietarySampleReference? in
+                    let value = sample.quantity.doubleValue(for: descriptor.unit)
+                    guard value.isFinite else { return nil }
+                    let metadata = self.ownedNutritionMetadata(for: sample)
+                    return DietarySampleReference(
+                        sampleID: sample.uuid,
+                        nutrient: descriptor.nutrient,
+                        value: value,
+                        mealID: metadata.mealID,
+                        revision: metadata.revision
+                    )
+                }
+                state.resume(returning: references)
+            }
+            return query
+        }
+    }
+
+    private func dietaryTotals(from references: [DietarySampleReference]) -> NutritionValues {
+        var energy = 0.0
+        var totals = NutritionValues.zero
+
+        for reference in references {
+            switch reference.nutrient {
+            case .energy:
+                energy += reference.value
+            case .protein:
+                totals.proteinGrams += reference.value
+            case .carbohydrate:
+                totals.carbohydrateGrams += reference.value
+            case .fat:
+                totals.fatGrams += reference.value
+            case .fibre:
+                totals.fibreGrams += reference.value
+            }
+        }
+
+        let calories = Int(energy.rounded())
+        totals.caloriesBest = calories
+        totals.caloriesLower = calories
+        totals.caloriesUpper = calories
+        return totals
+    }
+
+    private func currentOwnedRevisions(
+        in references: [DietarySampleReference]
+    ) -> [UUID: Int] {
+        references.reduce(into: [:]) { revisions, reference in
+            guard reference.nutrient == .energy,
+                  let mealID = reference.mealID,
+                  let revision = reference.revision,
+                  revision >= 1 else {
+                return
+            }
+            revisions[mealID] = max(revisions[mealID] ?? revision, revision)
+        }
+    }
+
+    private func ownedNutritionMetadata(
+        for sample: HKQuantitySample
+    ) -> (mealID: UUID?, revision: Int?) {
+        guard sample.sourceRevision.source.bundleIdentifier == Bundle.main.bundleIdentifier else {
+            return (nil, nil)
+        }
+        let mealID = (sample.metadata?[NutritionMetadata.mealID] as? String)
+            .flatMap(UUID.init(uuidString:))
+        let revision = NutritionMetadata.revisionValue(
+            from: sample.metadata?[NutritionMetadata.revision]
+        )
+        return (mealID, revision)
     }
 
     private func averageQuantity(
@@ -455,6 +613,7 @@ final class HealthKitClient: @unchecked Sendable {
 }
 
 extension HealthKitClient: HealthDataProviding {}
+extension HealthKitClient: NutritionHealthProviding {}
 
 private final class HealthQueryState<Value: Sendable>: @unchecked Sendable {
     private let lock = NSRecursiveLock()

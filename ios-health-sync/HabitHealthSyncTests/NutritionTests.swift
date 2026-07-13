@@ -3,6 +3,80 @@ import SwiftData
 @testable import HabitHealthSync
 
 final class NutritionTests: XCTestCase {
+    func testHealthSnapshotTracksOwnedMealRevisions() async throws {
+        let mealID = UUID(uuidString: "00000000-0000-4000-8000-000000000010")!
+        let provider = FakeNutritionHealthProvider(samples: [
+            .fixture(type: .energy, value: 500, mealID: mealID, revision: 2),
+            .fixture(type: .protein, value: 35, mealID: mealID, revision: 2)
+        ])
+
+        let snapshot = try await provider.dietarySnapshot(for: Date(timeIntervalSince1970: 0))
+
+        XCTAssertTrue(snapshot.hasAnySamples)
+        XCTAssertEqual(snapshot.currentOwnedRevisions[mealID], 2)
+        XCTAssertEqual(snapshot.totals.caloriesBest, 500)
+    }
+
+    func testHealthSnapshotTotalsEveryNutrientAsPointEstimates() async throws {
+        let meal = Meal.fixture()
+        let provider = FakeNutritionHealthProvider(
+            samples: DietarySampleReference.completeSet(for: meal, revision: 3) + [
+                DietarySampleReference(
+                    sampleID: UUID(), nutrient: .energy, value: 125,
+                    mealID: nil, revision: nil
+                ),
+                DietarySampleReference(
+                    sampleID: UUID(), nutrient: .protein, value: 4.5,
+                    mealID: nil, revision: nil
+                )
+            ]
+        )
+
+        let snapshot = try await provider.dietarySnapshot(for: Date(timeIntervalSince1970: 0))
+
+        XCTAssertEqual(snapshot.totals.caloriesBest, 725)
+        XCTAssertEqual(snapshot.totals.caloriesLower, 725)
+        XCTAssertEqual(snapshot.totals.caloriesUpper, 725)
+        XCTAssertEqual(snapshot.totals.proteinGrams, 34.5)
+        XCTAssertEqual(snapshot.totals.carbohydrateGrams, 70)
+        XCTAssertEqual(snapshot.totals.fatGrams, 20)
+        XCTAssertEqual(snapshot.totals.fibreGrams, 8)
+    }
+
+    func testHealthSnapshotDoesNotInferOwnedRevisionFromMacroMetadata() async throws {
+        let mealID = UUID(uuidString: "00000000-0000-4000-8000-000000000011")!
+        let provider = FakeNutritionHealthProvider(samples: [
+            DietarySampleReference(
+                sampleID: UUID(), nutrient: .energy, value: 500,
+                mealID: nil, revision: nil
+            ),
+            .fixture(type: .protein, value: 35, mealID: mealID, revision: 2),
+            .fixture(type: .fibre, value: 8, mealID: mealID, revision: 2)
+        ])
+
+        let snapshot = try await provider.dietarySnapshot(for: Date(timeIntervalSince1970: 0))
+
+        XCTAssertTrue(snapshot.hasAnySamples)
+        XCTAssertTrue(snapshot.currentOwnedRevisions.isEmpty)
+    }
+
+    func testHealthSnapshotTreatsEmptyReadAsNoSamples() async throws {
+        let provider = FakeNutritionHealthProvider(samples: [])
+
+        let snapshot = try await provider.dietarySnapshot(for: Date(timeIntervalSince1970: 0))
+
+        XCTAssertFalse(snapshot.hasAnySamples)
+        XCTAssertEqual(snapshot.totals, .zero)
+        XCTAssertTrue(snapshot.currentOwnedRevisions.isEmpty)
+    }
+
+    func testNutritionMetadataAcceptsOnlyPositiveIntegerRevisions() {
+        XCTAssertEqual(NutritionMetadata.revisionValue(from: NSNumber(value: 2)), 2)
+        XCTAssertNil(NutritionMetadata.revisionValue(from: NSNumber(value: true)))
+        XCTAssertNil(NutritionMetadata.revisionValue(from: NSNumber(value: 2.5)))
+        XCTAssertNil(NutritionMetadata.revisionValue(from: NSNumber(value: 0)))
+    }
+
     func testDailyAggregateUsesConfirmedMealsAndSumsRanges() {
         let meals = [
             Meal.fixture(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, status: .confirmed, best: 500, lower: 420, upper: 620),
@@ -247,6 +321,84 @@ final class NutritionTests: XCTestCase {
         XCTAssertEqual(reopenedMeal, meal)
         XCTAssertEqual(reopenedMeal?.items.map(\.id), meal.items.map(\.id))
         XCTAssertEqual(reopenedMeal?.healthKitSampleIDs, meal.healthKitSampleIDs)
+    }
+}
+
+private struct FakeNutritionHealthProvider: NutritionHealthProviding {
+    let samples: [DietarySampleReference]
+
+    func dietarySnapshot(for date: Date) async throws -> DietaryHealthSnapshot {
+        var energy = 0.0
+        var totals = NutritionValues.zero
+        var revisions: [UUID: Int] = [:]
+
+        for sample in samples {
+            switch sample.nutrient {
+            case .energy:
+                energy += sample.value
+                if let mealID = sample.mealID, let revision = sample.revision, revision >= 1 {
+                    revisions[mealID] = max(revisions[mealID] ?? revision, revision)
+                }
+            case .protein:
+                totals.proteinGrams += sample.value
+            case .carbohydrate:
+                totals.carbohydrateGrams += sample.value
+            case .fat:
+                totals.fatGrams += sample.value
+            case .fibre:
+                totals.fibreGrams += sample.value
+            }
+        }
+
+        let calories = Int(energy.rounded())
+        totals.caloriesBest = calories
+        totals.caloriesLower = calories
+        totals.caloriesUpper = calories
+        return DietaryHealthSnapshot(
+            totals: totals,
+            hasAnySamples: !samples.isEmpty,
+            currentOwnedRevisions: revisions
+        )
+    }
+}
+
+private extension DietarySampleReference {
+    static func fixture(
+        type: DietaryNutrient = .energy,
+        value: Double = 500,
+        mealID: UUID,
+        revision: Int = 1
+    ) -> DietarySampleReference {
+        DietarySampleReference(
+            sampleID: UUID(),
+            nutrient: type,
+            value: value,
+            mealID: mealID,
+            revision: revision
+        )
+    }
+
+    static func completeSet(for meal: Meal, revision: Int) -> [DietarySampleReference] {
+        var references = [fixture(
+            value: Double(meal.nutrition.caloriesBest),
+            mealID: meal.id,
+            revision: revision
+        )]
+        let nutrients: [(DietaryNutrient, Double)] = [
+            (.protein, meal.nutrition.proteinGrams),
+            (.carbohydrate, meal.nutrition.carbohydrateGrams),
+            (.fat, meal.nutrition.fatGrams),
+            (.fibre, meal.nutrition.fibreGrams)
+        ]
+        references.append(contentsOf: nutrients.compactMap { nutrient, value in
+            value == 0 ? nil : fixture(
+                type: nutrient,
+                value: value,
+                mealID: meal.id,
+                revision: revision
+            )
+        })
+        return references
     }
 }
 

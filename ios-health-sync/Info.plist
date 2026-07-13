@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSHealthShareUsageDescription</key>
 	<string>Good Day Guild reads sleep, activity, workouts, heart rate, and heart-rate variability for direct local analysis of your personal trends and wellness dashboard on this iPhone. It does not diagnose conditions or provide medical advice.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Good Day Guild writes only the meals you confirm as dietary energy and macronutrient samples so your nutrition totals are available in Apple Health.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Habit Health Tracker sends Health summaries to your local web app on this network.</string>
 	<key>NSAppTransportSecurity</key>
