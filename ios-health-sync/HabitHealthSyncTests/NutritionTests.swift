@@ -586,6 +586,225 @@ final class NutritionTests: XCTestCase {
     }
 
     @MainActor
+    func testConcurrentSameRevisionAcrossPublicEntriesWritesOneCompleteSet() async throws {
+        let meal = Meal.fixture(status: .confirmed, revision: 3)
+        let health = SuspendingNutritionHealthProvider(suspendingFirstQueryFor: meal.id)
+        let store = try SwiftDataMealStore.inMemory(seed: [meal])
+        let reconciler = MealHealthKitReconciler(health: health, store: store)
+        let first = Task { @MainActor in
+            try await reconciler.reconcile(mealID: meal.id)
+        }
+        await health.waitUntilFirstQueryIsSuspended()
+
+        let secondStarted = expectation(description: "Second public entry started")
+        let second = Task { @MainActor in
+            secondStarted.fulfill()
+            try await reconciler.reconcile(meal: meal)
+        }
+        await fulfillment(of: [secondStarted], timeout: 1)
+        await Task.yield()
+        health.releaseFirstQuery()
+
+        try await first.value
+        try await second.value
+
+        let current = health.existing.filter { $0.mealID == meal.id && $0.revision == meal.revision }
+        XCTAssertEqual(health.saveCalls, 1)
+        XCTAssertEqual(current.count, DietarySampleReference.expectedNutrients(for: meal).count)
+        XCTAssertEqual(Set(current.map(\.nutrient)), DietarySampleReference.expectedNutrients(for: meal))
+        XCTAssertEqual(try store.meal(id: meal.id)?.lastReconciledRevision, meal.revision)
+    }
+
+    @MainActor
+    func testStaleReconcileCannotWriteAfterNewerTombstoneBecomesCurrent() async throws {
+        var meal = Meal.fixture(status: .confirmed, revision: 1)
+        meal.lastReconciledRevision = nil
+        let health = SuspendingNutritionHealthProvider(suspendingFirstQueryFor: meal.id)
+        let store = try SwiftDataMealStore.inMemory(seed: [meal])
+        let reconciler = MealHealthKitReconciler(health: health, store: store)
+        let staleReconcile = Task { @MainActor in
+            try await reconciler.reconcile(meal: meal)
+        }
+        await health.waitUntilFirstQueryIsSuspended()
+
+        try store.markDeleted(id: meal.id, at: Date(timeIntervalSince1970: 400))
+        let tombstone = try XCTUnwrap(store.meal(id: meal.id))
+        let deleteStarted = expectation(description: "Delete public entry started")
+        let delete = Task { @MainActor in
+            deleteStarted.fulfill()
+            try await reconciler.delete(meal: tombstone)
+        }
+        await fulfillment(of: [deleteStarted], timeout: 1)
+        await Task.yield()
+        health.releaseFirstQuery()
+
+        try await staleReconcile.value
+        try await delete.value
+
+        let stored = try XCTUnwrap(store.meal(id: meal.id))
+        XCTAssertEqual(health.saveCalls, 0)
+        XCTAssertTrue(health.existing.filter { $0.mealID == meal.id }.isEmpty)
+        XCTAssertEqual(stored.status, .deleted)
+        XCTAssertEqual(stored.revision, 2)
+        XCTAssertEqual(stored.lastReconciledRevision, 2)
+        XCTAssertTrue(try store.pendingHealthKitMeals().filter { $0.id == meal.id }.isEmpty)
+    }
+
+    @MainActor
+    func testSuspendedMealDoesNotBlockDifferentMealID() async throws {
+        let firstMeal = Meal.fixture(
+            id: UUID(uuidString: "00000000-0000-4000-8000-000000000071")!,
+            itemID: UUID(uuidString: "00000000-0000-4000-8000-000000000171")!
+        )
+        let secondMeal = Meal.fixture(
+            id: UUID(uuidString: "00000000-0000-4000-8000-000000000072")!,
+            itemID: UUID(uuidString: "00000000-0000-4000-8000-000000000172")!
+        )
+        let health = SuspendingNutritionHealthProvider(suspendingFirstQueryFor: firstMeal.id)
+        let store = try SwiftDataMealStore.inMemory(seed: [firstMeal, secondMeal])
+        let reconciler = MealHealthKitReconciler(health: health, store: store)
+        let first = Task { @MainActor in
+            try await reconciler.reconcile(mealID: firstMeal.id)
+        }
+        await health.waitUntilFirstQueryIsSuspended()
+
+        try await reconciler.reconcile(mealID: secondMeal.id)
+
+        XCTAssertEqual(
+            health.existing.filter { $0.mealID == secondMeal.id }.count,
+            DietarySampleReference.expectedNutrients(for: secondMeal).count
+        )
+        health.releaseFirstQuery()
+        try await first.value
+    }
+
+    @MainActor
+    func testCancelledQueuedRequestReleasesPerMealGate() async throws {
+        let meal = Meal.fixture(status: .confirmed, revision: 2)
+        let health = SuspendingNutritionHealthProvider(suspendingFirstQueryFor: meal.id)
+        let store = try SwiftDataMealStore.inMemory(seed: [meal])
+        let reconciler = MealHealthKitReconciler(health: health, store: store)
+        let first = Task { @MainActor in
+            try await reconciler.reconcile(mealID: meal.id)
+        }
+        await health.waitUntilFirstQueryIsSuspended()
+
+        let queuedStarted = expectation(description: "Queued request started")
+        let queued = Task { @MainActor in
+            queuedStarted.fulfill()
+            try await reconciler.reconcile(meal: meal)
+        }
+        await fulfillment(of: [queuedStarted], timeout: 1)
+        await Task.yield()
+        queued.cancel()
+        health.releaseFirstQuery()
+
+        try await first.value
+        do {
+            try await queued.value
+            XCTFail("Expected the queued reconciliation to be cancelled")
+        } catch is CancellationError {}
+
+        try await reconciler.reconcile(mealID: meal.id)
+        XCTAssertEqual(health.saveCalls, 1)
+    }
+
+    @MainActor
+    func testQueryFailureMarksMealVisibleAndRetryableThenReleasesGate() async throws {
+        var meal = Meal.fixture(status: .confirmed, revision: 2)
+        meal.lastReconciledRevision = 1
+        let health = RecordingNutritionHealthProvider(existing: [], queryFailures: 1)
+        let store = try SwiftDataMealStore.inMemory(seed: [meal])
+        let reconciler = MealHealthKitReconciler(health: health, store: store)
+
+        do {
+            try await reconciler.reconcile(mealID: meal.id)
+            XCTFail("Expected the dietary query to fail")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Synthetic dietary query failure")
+        }
+
+        var stored = try XCTUnwrap(store.meal(id: meal.id))
+        XCTAssertEqual(stored.status, .healthKitFailed)
+        XCTAssertEqual(stored.revision, 2)
+        XCTAssertEqual(stored.lastReconciledRevision, 1)
+        XCTAssertEqual(stored.lastHealthKitError, "Synthetic dietary query failure")
+        XCTAssertEqual(try store.meals(on: meal.mealDate).map(\.id), [meal.id])
+
+        try await reconciler.reconcile(mealID: meal.id)
+
+        stored = try XCTUnwrap(store.meal(id: meal.id))
+        XCTAssertEqual(health.saveCalls, 1)
+        XCTAssertEqual(stored.status, .confirmed)
+        XCTAssertEqual(stored.lastReconciledRevision, 2)
+        XCTAssertNil(stored.lastHealthKitError)
+    }
+
+    @MainActor
+    func testPersistenceOutcomeFailureRetriesWithoutDuplicateSave() async throws {
+        let meal = Meal.fixture(status: .confirmed, revision: 4)
+        let baseStore = try SwiftDataMealStore.inMemory(seed: [meal])
+        let store = FailingOutcomeMealStore(base: baseStore, syncedFailures: 1)
+        let health = RecordingNutritionHealthProvider(existing: [])
+        let reconciler = MealHealthKitReconciler(health: health, store: store)
+
+        do {
+            try await reconciler.reconcile(mealID: meal.id)
+            XCTFail("Expected the first persistence outcome update to fail")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Synthetic persistence outcome failure")
+        }
+
+        var stored = try XCTUnwrap(store.meal(id: meal.id))
+        XCTAssertEqual(health.saveCalls, 1)
+        XCTAssertEqual(stored.status, .healthKitFailed)
+        XCTAssertEqual(stored.revision, 4)
+        XCTAssertNil(stored.lastReconciledRevision)
+        XCTAssertEqual(stored.lastHealthKitError, "Synthetic persistence outcome failure")
+
+        try await reconciler.reconcile(mealID: meal.id)
+
+        stored = try XCTUnwrap(store.meal(id: meal.id))
+        XCTAssertEqual(health.saveCalls, 1)
+        XCTAssertEqual(stored.status, .confirmed)
+        XCTAssertEqual(stored.lastReconciledRevision, 4)
+        XCTAssertNil(stored.lastHealthKitError)
+    }
+
+    @MainActor
+    func testDeleteSuccessSaveFailureThenRetryQueriesBeforeSavingWithoutSecondDelete() async throws {
+        var meal = Meal.fixture(status: .confirmed, revision: 2)
+        meal.lastReconciledRevision = 1
+        let older = DietarySampleReference.completeSet(for: meal, revision: 1)
+        let health = RecordingNutritionHealthProvider(
+            existing: older,
+            saveFailuresBeforePersisting: 1
+        )
+        let store = try SwiftDataMealStore.inMemory(seed: [meal])
+        let reconciler = MealHealthKitReconciler(health: health, store: store)
+
+        do {
+            try await reconciler.reconcile(mealID: meal.id)
+            XCTFail("Expected the first save to fail after deletion")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Synthetic dietary write failure")
+        }
+        try await reconciler.reconcile(mealID: meal.id)
+
+        XCTAssertEqual(health.deleteCalls, 1)
+        XCTAssertEqual(health.saveCalls, 2)
+        XCTAssertEqual(health.operations, [
+            .query(meal.id), .delete([1]), .save(2),
+            .query(meal.id), .save(2)
+        ])
+        XCTAssertEqual(
+            health.existing.filter { $0.mealID == meal.id && $0.revision == 2 }.count,
+            DietarySampleReference.expectedNutrients(for: meal).count
+        )
+        XCTAssertEqual(try store.meal(id: meal.id)?.lastReconciledRevision, 2)
+    }
+
+    @MainActor
     func testV1MigrationPreservesProfileHabitsAndEntriesWithNoMeals() throws {
         let locations = try temporaryStoreLocations()
         defer { try? FileManager.default.removeItem(at: locations.directory) }
@@ -684,12 +903,15 @@ private struct FakeNutritionHealthProvider: NutritionHealthProviding {
 }
 
 private enum RecordingNutritionHealthError: LocalizedError {
+    case query
     case write
     case delete
     case ambiguousWrite
 
     var errorDescription: String? {
         switch self {
+        case .query:
+            return "Synthetic dietary query failure"
         case .write:
             return "Synthetic dietary write failure"
         case .delete:
@@ -700,6 +922,12 @@ private enum RecordingNutritionHealthError: LocalizedError {
     }
 }
 
+private enum RecordingNutritionHealthOperation: Equatable {
+    case query(UUID)
+    case save(Int)
+    case delete([Int])
+}
+
 private final class RecordingNutritionHealthProvider: NutritionHealthProviding, @unchecked Sendable {
     private(set) var existing: [DietarySampleReference]
     private(set) var queriedMealIDs: [UUID] = []
@@ -708,17 +936,21 @@ private final class RecordingNutritionHealthProvider: NutritionHealthProviding, 
     private(set) var savedRevisions: [Int] = []
     private(set) var deletedRevisions: [Int] = []
     private(set) var deletedSampleIDs: [UUID] = []
+    private(set) var operations: [RecordingNutritionHealthOperation] = []
+    private var queryFailures: Int
     private var saveFailuresBeforePersisting: Int
     private var saveFailuresAfterPersisting: Int
     private var deleteFailures: Int
 
     init(
         existing: [DietarySampleReference],
+        queryFailures: Int = 0,
         saveFailuresBeforePersisting: Int = 0,
         saveFailuresAfterPersisting: Int = 0,
         deleteFailures: Int = 0
     ) {
         self.existing = existing
+        self.queryFailures = queryFailures
         self.saveFailuresBeforePersisting = saveFailuresBeforePersisting
         self.saveFailuresAfterPersisting = saveFailuresAfterPersisting
         self.deleteFailures = deleteFailures
@@ -730,11 +962,17 @@ private final class RecordingNutritionHealthProvider: NutritionHealthProviding, 
 
     func samplesForMeal(id: UUID) async throws -> [DietarySampleReference] {
         queriedMealIDs.append(id)
+        operations.append(.query(id))
+        if queryFailures > 0 {
+            queryFailures -= 1
+            throw RecordingNutritionHealthError.query
+        }
         return existing.filter { $0.mealID == id }
     }
 
     func saveDietarySamples(for meal: Meal) async throws -> [DietarySampleReference] {
         saveCalls += 1
+        operations.append(.save(meal.revision))
         if saveFailuresBeforePersisting > 0 {
             saveFailuresBeforePersisting -= 1
             throw RecordingNutritionHealthError.write
@@ -753,6 +991,7 @@ private final class RecordingNutritionHealthProvider: NutritionHealthProviding, 
 
     func deleteDietarySamples(_ references: [DietarySampleReference]) async throws {
         deleteCalls += 1
+        operations.append(.delete(Array(Set(references.compactMap(\.revision))).sorted()))
         if deleteFailures > 0 {
             deleteFailures -= 1
             throw RecordingNutritionHealthError.delete
@@ -762,6 +1001,157 @@ private final class RecordingNutritionHealthProvider: NutritionHealthProviding, 
         existing.removeAll { sampleIDs.contains($0.sampleID) }
         deletedSampleIDs.append(contentsOf: references.map(\.sampleID))
         deletedRevisions = Array(Set(deletedRevisions + references.compactMap(\.revision))).sorted()
+    }
+}
+
+private final class SuspendingNutritionHealthProvider: NutritionHealthProviding, @unchecked Sendable {
+    private let lock = NSLock()
+    private let suspendedMealID: UUID
+    private var storedExisting: [DietarySampleReference] = []
+    private var storedSaveCalls = 0
+    private var storedQueryCalls = 0
+    private var didSuspendFirstQuery = false
+    private var firstQueryIsSuspended = false
+    private var suspendedQuery: CheckedContinuation<[DietarySampleReference], Never>?
+    private var suspendedSnapshot: [DietarySampleReference] = []
+    private var suspensionWaiters: [CheckedContinuation<Void, Never>] = []
+
+    init(suspendingFirstQueryFor mealID: UUID) {
+        suspendedMealID = mealID
+    }
+
+    var existing: [DietarySampleReference] {
+        lock.withLock { storedExisting }
+    }
+
+    var saveCalls: Int {
+        lock.withLock { storedSaveCalls }
+    }
+
+    func dietarySnapshot(for date: Date) async throws -> DietaryHealthSnapshot {
+        try DietarySnapshotAggregator.snapshot(from: existing)
+    }
+
+    func samplesForMeal(id: UUID) async throws -> [DietarySampleReference] {
+        let decision = lock.withLock { () -> (suspend: Bool, snapshot: [DietarySampleReference]) in
+            storedQueryCalls += 1
+            let snapshot = storedExisting.filter { $0.mealID == id }
+            if id == suspendedMealID, !didSuspendFirstQuery {
+                didSuspendFirstQuery = true
+                return (true, snapshot)
+            }
+            return (false, snapshot)
+        }
+        guard decision.suspend else { return decision.snapshot }
+
+        return await withCheckedContinuation { continuation in
+            let waiters = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+                suspendedQuery = continuation
+                suspendedSnapshot = decision.snapshot
+                firstQueryIsSuspended = true
+                let waiters = suspensionWaiters
+                suspensionWaiters.removeAll()
+                return waiters
+            }
+            waiters.forEach { $0.resume() }
+        }
+    }
+
+    func saveDietarySamples(for meal: Meal) async throws -> [DietarySampleReference] {
+        let saved = DietarySampleReference.completeSet(for: meal, revision: meal.revision)
+        lock.withLock {
+            storedSaveCalls += 1
+            storedExisting.append(contentsOf: saved)
+        }
+        return saved
+    }
+
+    func deleteDietarySamples(_ references: [DietarySampleReference]) async throws {
+        let sampleIDs = Set(references.map(\.sampleID))
+        lock.withLock {
+            storedExisting.removeAll { sampleIDs.contains($0.sampleID) }
+        }
+    }
+
+    func waitUntilFirstQueryIsSuspended() async {
+        await withCheckedContinuation { continuation in
+            let resumeImmediately = lock.withLock { () -> Bool in
+                if firstQueryIsSuspended { return true }
+                suspensionWaiters.append(continuation)
+                return false
+            }
+            if resumeImmediately {
+                continuation.resume()
+            }
+        }
+    }
+
+    func releaseFirstQuery() {
+        let release = lock.withLock {
+            () -> (CheckedContinuation<[DietarySampleReference], Never>?, [DietarySampleReference]) in
+            firstQueryIsSuspended = false
+            defer {
+                suspendedQuery = nil
+                suspendedSnapshot = []
+            }
+            return (suspendedQuery, suspendedSnapshot)
+        }
+        release.0?.resume(returning: release.1)
+    }
+}
+
+private enum FailingOutcomeMealStoreError: LocalizedError {
+    case sync
+
+    var errorDescription: String? {
+        "Synthetic persistence outcome failure"
+    }
+}
+
+@MainActor
+private final class FailingOutcomeMealStore: MealStoring {
+    private let base: SwiftDataMealStore
+    private var syncedFailures: Int
+
+    init(base: SwiftDataMealStore, syncedFailures: Int) {
+        self.base = base
+        self.syncedFailures = syncedFailures
+    }
+
+    func meals(on date: String) throws -> [Meal] {
+        try base.meals(on: date)
+    }
+
+    func meal(id: UUID) throws -> Meal? {
+        try base.meal(id: id)
+    }
+
+    func save(_ meal: Meal) throws {
+        try base.save(meal)
+    }
+
+    func markDeleted(id: UUID, at date: Date) throws {
+        try base.markDeleted(id: id, at: date)
+    }
+
+    func pendingHealthKitMeals() throws -> [Meal] {
+        try base.pendingHealthKitMeals()
+    }
+
+    func markHealthKitSynced(
+        mealID: UUID,
+        revision: Int,
+        references: [DietarySampleReference]
+    ) throws {
+        if syncedFailures > 0 {
+            syncedFailures -= 1
+            throw FailingOutcomeMealStoreError.sync
+        }
+        try base.markHealthKitSynced(mealID: mealID, revision: revision, references: references)
+    }
+
+    func markHealthKitFailed(mealID: UUID, revision: Int, message: String) throws {
+        try base.markHealthKitFailed(mealID: mealID, revision: revision, message: message)
     }
 }
 
