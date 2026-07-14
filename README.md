@@ -16,6 +16,10 @@ The iPhone stores its profile, optional calorie goal, meals and revision tombsto
 
 For Health permission recovery, review **Good Day Guild** under the Health app's profile/privacy **Apps and Services** area, including both read and write access for all five dietary types. Then use **More > Refresh Health permissions and data** and retry any failed meal or cleanup. Apple may vary those menu labels and does not reveal individual read denials to apps. See [`ios-health-sync/README.md`](ios-health-sync/README.md) for exact ownership, reconciliation, offline/cache, build, and physical-device acceptance rules.
 
+## Source and local verification
+
+The optional photo-estimate proxy is isolated in [`meal-proxy/`](meal-proxy/). Manual meal entry remains available without it. Its tracked configuration contains no deployed URL, credential, project/account identifier, or selected model. See [`meal-proxy/README.md`](meal-proxy/README.md) for the source audit, the separate paid-model and account/deployment gates, and non-sensitive smoke checks. Source checks do not prove that a paid model, budget, WAF rule, secret configuration, or deployment exists.
+
 ## Native nutrition and HealthKit
 
 Manual Best calories must be a whole number from **1 through 10,000**. Lower and Upper must be nonnegative whole numbers ordered `Lower <= Best <= Upper`; Upper **12,000** is accepted. Protein, carbohydrates, total fat, and fibre must each be finite values from **0 through 1,000 g**. Meals use ordinary local calendar dates and never the sleep analysis 08:00 shift. The optional local goal is user-entered only, from **500 through 10,000 kcal**, and is never inferred as a recommendation.

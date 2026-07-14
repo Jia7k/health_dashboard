@@ -31,6 +31,12 @@ The standard, missing-activity, and no-sleep fixture modes are covered by automa
 
 These are acceptance steps, not a claim that a particular physical device has completed them. Health authorization and visual inspection require on-device user interaction.
 
+## Physical-device gate
+
+The photo-estimate physical acceptance gate is blocked until an approved paid model and real private deployment exist. After that, use only a non-sensitive test meal and record pass/fail without screenshots or values: manual entry in airplane mode; capture/consent decline with no request; accept/analyze/clarify/edit/confirm; one Fuel change marked `Estimated` with a visible range; exactly one revision of dietary HealthKit samples; timeout/offline relaunch with a retryable sanitized draft; consent revocation with existing confirmed meals retained; old-token generic `401` after rotation followed by replacement-only Keychain recovery; and camera/PhotosPicker cancellation with no draft or Fuel change.
+
+These device checks cannot be passed from simulator tests, source review, or documentation. Never record the photo, bearer token, HealthKit export, model response, endpoint credential, or personal nutrition values. Deployment setup, privacy limits, and the distinct source/local, paid-model, and account/deployment gates are in [`../meal-proxy/README.md`](../meal-proxy/README.md).
+
 ## Health refresh and permissions
 
 The production app requests authorization before its first Health summary read. Launch refresh, a transition to the active foreground, Today manual refresh, and More's permission/data refresh all enter the same coordinator path. Overlapping launch, foreground, and manual requests coalesce, so one operation performs one authorization attempt and one 120-day read. Cancellation leaves the coordinator ready for a later foreground refresh, and stale work cannot replace a newer dashboard or cache generation.
