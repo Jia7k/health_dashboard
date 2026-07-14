@@ -105,10 +105,10 @@ run_case() {
   local expected_body="$6"
   local headers="$tmpdir/${label}.headers"
   local body="$tmpdir/${label}.body"
-  local status
+  local http_status
 
-  status="$(request_status "$method" "$auth" "$content_type" "$headers" "$body")" || fail "$label"
-  [[ $status == "$expected_status" ]] || fail "$label"
+  http_status="$(request_status "$method" "$auth" "$content_type" "$headers" "$body")" || fail "$label"
+  [[ $http_status == "$expected_status" ]] || fail "$label"
   [[ "$(< "$body")" == "$expected_body" ]] || fail "$label"
   assert_headers "$headers" || fail "$label"
   print -r -- "PASS $label"
