@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    { "id": "valid-baseline", "mutation": "none", "expectedValid": true, "expectedWarningCount": 0 },
+    { "id": "whitespace-meal-name", "mutation": "whitespaceMealName", "expectedValid": false },
+    { "id": "whitespace-confidence-reason", "mutation": "whitespaceConfidenceReason", "expectedValid": false },
+    { "id": "duplicate-clarification-options", "mutation": "duplicateClarificationOptions", "expectedValid": false },
+    { "id": "derived-warning-at-limit", "mutation": "derivedWarningAtLimit", "expectedValid": true, "expectedWarningCount": 20 },
+    { "id": "derived-warning-over-limit", "mutation": "derivedWarningOverLimit", "expectedValid": false }
+  ]
+}

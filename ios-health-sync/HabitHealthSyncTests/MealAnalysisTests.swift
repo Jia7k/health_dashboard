@@ -83,6 +83,39 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertEqual(mismatch.warnings, ["macroEnergyMismatch"])
     }
 
+    func testStrictDecoderMatchesSharedProxyParityFixtures() throws {
+        let fixtureURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("../../tests/fixtures/meal-analysis-parity.json")
+            .standardizedFileURL
+        let fixture = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: fixtureURL))
+                as? [String: Any]
+        )
+        XCTAssertEqual(fixture["schemaVersion"] as? Int, 1)
+        let cases = try XCTUnwrap(fixture["cases"] as? [[String: Any]])
+
+        for parityCase in cases {
+            let identifier = try XCTUnwrap(parityCase["id"] as? String)
+            let mutation = try XCTUnwrap(parityCase["mutation"] as? String)
+            let expectedValid = try XCTUnwrap(parityCase["expectedValid"] as? Bool)
+            var object = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: validEstimateData()) as? [String: Any]
+            )
+            applyParityMutation(mutation, to: &object)
+            let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+
+            let result = Result {
+                try StrictMealResponseDecoder().decode(data, expectedRequestId: requestId)
+            }
+            XCTAssertEqual((try? result.get()) != nil, expectedValid, identifier)
+            if case let .success(estimate) = result,
+               let expectedWarningCount = parityCase["expectedWarningCount"] as? Int {
+                XCTAssertEqual(estimate.warnings.count, expectedWarningCount, identifier)
+            }
+        }
+    }
+
     func testSemanticValidationRejectsInvalidBoundsCountsMacrosConfidenceAndClarification() {
         typealias Mutation = (inout [String: Any]) -> Void
         let cases: [Mutation] = [
@@ -1394,8 +1427,10 @@ final class MealAnalysisTests: XCTestCase {
         let consent = AIConsentStore(preferences: preferences, now: { fixedNow })
         consent.accept()
         let analyzer = RecordingDraftAnalyzer(outcomes: [.success])
+        let coordinator = try taskSixCoordinator(pendingDraftStore: store)
         let workflow = MealDraftWorkflow(
             store: store,
+            initialDraft: coordinator.pendingMealDraft,
             consent: consent,
             analyzerFactory: { analyzer },
             now: { fixedNow },
@@ -1404,9 +1439,146 @@ final class MealAnalysisTests: XCTestCase {
         )
 
         XCTAssertNil(workflow.draft)
+        XCTAssertEqual(coordinator.pendingDraftRestorationIssue, .corruptDraftDiscarded)
         XCTAssertTrue(try container.mainContext.fetch(FetchDescriptor<PendingMealDraftEntity>()).isEmpty)
         let corruptDraftRequestCount = await analyzer.requestCount
         XCTAssertEqual(corruptDraftRequestCount, 0)
+    }
+
+    @MainActor
+    func testCentralRestorationPreservesTransientFailureAndRetriesWithoutDeleting() throws {
+        let persisted = try pendingDraft(state: .failed)
+        let store = MemoryPendingMealDraftStore(draft: persisted)
+        store.loadError = SyntheticPendingDraftStoreError.transient
+        let coordinator = try taskSixCoordinator(pendingDraftStore: store)
+
+        XCTAssertNil(coordinator.pendingMealDraft)
+        XCTAssertEqual(coordinator.pendingDraftRestorationIssue, .storageUnavailable)
+        XCTAssertEqual(store.loadCallCount, 1)
+        XCTAssertEqual(store.deleteCallCount, 0)
+
+        store.loadError = nil
+        coordinator.reloadPendingMealDraft()
+
+        XCTAssertEqual(coordinator.pendingMealDraft, persisted)
+        XCTAssertNil(coordinator.pendingDraftRestorationIssue)
+        XCTAssertEqual(store.loadCallCount, 2)
+        XCTAssertEqual(store.deleteCallCount, 0)
+    }
+
+    @MainActor
+    func testCentralRestorationDeletesTypedCorruptionAndWorkflowDoesNotLoadAgain() throws {
+        let store = MemoryPendingMealDraftStore(draft: try pendingDraft(state: .captured))
+        store.loadError = PendingMealDraftStoreError.invalidState
+        let coordinator = try taskSixCoordinator(pendingDraftStore: store)
+
+        XCTAssertNil(coordinator.pendingMealDraft)
+        XCTAssertEqual(coordinator.pendingDraftRestorationIssue, .corruptDraftDiscarded)
+        XCTAssertEqual(store.loadCallCount, 1)
+        XCTAssertEqual(store.deleteCallCount, 1)
+
+        let workflow = MealDraftWorkflow(
+            store: store,
+            initialDraft: coordinator.pendingMealDraft,
+            consent: acceptedConsentStore(),
+            analyzerFactory: { RecordingDraftAnalyzer(outcomes: [.success]) },
+            now: { fixedNow }
+        )
+
+        XCTAssertNil(workflow.draft)
+        XCTAssertEqual(store.loadCallCount, 1)
+        XCTAssertEqual(store.deleteCallCount, 1)
+    }
+
+    @MainActor
+    func testReviewEditsPersistValueForValueAndFailedSaveKeepsOriginal() throws {
+        let original = try pendingDraft(state: .needsReview)
+        let store = MemoryPendingMealDraftStore(draft: original)
+        let workflow = MealDraftWorkflow(
+            store: store,
+            initialDraft: original,
+            consent: acceptedConsentStore(),
+            analyzerFactory: { RecordingDraftAnalyzer(outcomes: [.success]) },
+            now: { fixedNow.addingTimeInterval(90) }
+        )
+        var edited = try XCTUnwrap(original.estimate)
+        edited.mealName = "Edited chicken rice"
+        edited.items[0].name = "Roast chicken rice"
+        edited.items[0].assumptions = ["Duplicate", "Duplicate"]
+        edited.confidence = .low
+        edited.confidenceReasons = ["Portion partly hidden", "Portion partly hidden"]
+        edited.assumptions = ["Shared serving", "Shared serving"]
+        edited.warnings = ["Estimate only", "Estimate only"]
+        edited = try MealEstimateValidator.recalculated(edited)
+        let editedTimestamp = fixedMealTime.addingTimeInterval(1_800)
+
+        try workflow.persistReview(
+            reviewedEstimate: edited,
+            mealTimestamp: editedTimestamp
+        )
+
+        let saved = try XCTUnwrap(store.draft)
+        XCTAssertEqual(saved.id, original.id)
+        XCTAssertEqual(saved.requestId, original.requestId)
+        XCTAssertEqual(saved.sanitizedJPEG, original.sanitizedJPEG)
+        XCTAssertEqual(saved.note, original.note)
+        XCTAssertEqual(saved.createdAt, original.createdAt)
+        XCTAssertEqual(saved.state, .needsReview)
+        XCTAssertEqual(saved.estimate, edited)
+        XCTAssertEqual(saved.mealTimestamp, editedTimestamp)
+
+        var rejected = edited
+        rejected.mealName = "Must not replace saved review"
+        store.saveError = SyntheticPendingDraftStoreError.transient
+        XCTAssertThrowsError(try workflow.persistReview(
+            reviewedEstimate: rejected,
+            mealTimestamp: editedTimestamp.addingTimeInterval(60)
+        ))
+        XCTAssertEqual(workflow.draft, saved)
+        XCTAssertEqual(store.draft, saved)
+
+        store.saveError = nil
+        let relaunchedCoordinator = try taskSixCoordinator(pendingDraftStore: store)
+        let relaunchedWorkflow = MealDraftWorkflow(
+            store: store,
+            initialDraft: relaunchedCoordinator.pendingMealDraft,
+            consent: acceptedConsentStore(),
+            analyzerFactory: { RecordingDraftAnalyzer(outcomes: [.success]) }
+        )
+        XCTAssertEqual(relaunchedWorkflow.draft, saved)
+    }
+
+    @MainActor
+    func testEveryNonPhotoFixtureUsesFailFastAnalyzerEvenWhenConfigured() async throws {
+        for fixtureArgument in [
+            "-FixtureDashboard",
+            "-FixtureMissingActivity",
+            "-FixtureNoSleep",
+            "-FixtureNoDashboard"
+        ] {
+            let dependencies = AppLaunchDependencies.make(
+                launchArguments: [fixtureArgument, "-DisableNetwork"]
+            )
+            XCTAssertTrue(dependencies.aiSettings.saveEndpoint(
+                "https://configured.example.test/api/meal-estimate"
+            ))
+            XCTAssertTrue(dependencies.aiSettings.replaceToken(UUID().uuidString))
+            let analyzer = try dependencies.mealAnalyzerFactory()
+            let request = MealAnalysisRequest(
+                requestId: UUID(),
+                jpegData: jpegData,
+                note: "fixture only",
+                locale: "en-SG",
+                timeZone: "Asia/Singapore",
+                mealTimestamp: fixedMealTime
+            )
+
+            let error = await captureAsyncError {
+                try await analyzer.analyze(request)
+            }
+
+            XCTAssertEqual(error as? MealAnalysisError, .unavailable, fixtureArgument)
+        }
     }
 
     @MainActor
@@ -1432,6 +1604,42 @@ final class MealAnalysisTests: XCTestCase {
             try container.mainContext.save()
             XCTAssertNotNil(captureError { try store.load() }, "mutation \(index)")
         }
+    }
+
+    @MainActor
+    func testDraftValidationRejectsMarkerWrappedInvalidJPEGBeforeUpload() throws {
+        let container = try AppModelContainer.makeInMemory()
+        let store = SwiftDataPendingMealDraftStore(container: container)
+        var draft = try pendingDraft(state: .captured)
+        draft.sanitizedJPEG = Data([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x02, 0xff, 0xd9])
+
+        XCTAssertEqual(
+            captureError { try store.save(draft) } as? PendingMealDraftStoreError,
+            .invalidJPEG
+        )
+        XCTAssertTrue(
+            try container.mainContext.fetch(FetchDescriptor<PendingMealDraftEntity>()).isEmpty
+        )
+    }
+
+    func testVisualFixtureJPEGPassesTheSameStructuralDraftBoundary() throws {
+        let data = FixtureMealPhoto.makeJPEG()
+        var draft = try pendingDraft(state: .captured)
+        draft.sanitizedJPEG = data
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(
+            data as CFData,
+            [kCGImageSourceShouldCache: false] as CFDictionary
+        ))
+        let properties = try XCTUnwrap(
+            CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        )
+
+        XCTAssertLessThanOrEqual(data.count, PendingMealDraftValidator.maximumJPEGBytes)
+        XCTAssertEqual(CGImageSourceGetCount(source), 1)
+        XCTAssertEqual(CGImageSourceGetStatusAtIndex(source, 0), .statusComplete)
+        XCTAssertEqual(properties[kCGImagePropertyPixelWidth] as? Int, 640)
+        XCTAssertEqual(properties[kCGImagePropertyPixelHeight] as? Int, 480)
+        XCTAssertNoThrow(try PendingMealDraftValidator.validate(draft))
     }
 
     @MainActor
@@ -1542,6 +1750,88 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertEqual(requests.map(\.mealTimestamp), [fixedMealTime, fixedMealTime])
         XCTAssertEqual(reviewed.state, .needsReview)
         XCTAssertEqual(reviewed.requestId, failed.requestId)
+    }
+
+    @MainActor
+    func testAnalysisCompletionSaveFailureKeepsDraftRetryable() async throws {
+        let store = MemoryPendingMealDraftStore()
+        let analyzer = StaleCompletionDraftAnalyzer()
+        let workflow = MealDraftWorkflow(
+            store: store,
+            consent: acceptedConsentStore(),
+            analyzerFactory: { analyzer },
+            now: { fixedNow },
+            localeIdentifier: { "en-SG" },
+            timeZoneIdentifier: { "Asia/Singapore" }
+        )
+
+        try workflow.submit(
+            sanitizedJPEG: jpegData,
+            note: "Keep this exact note",
+            mealTimestamp: fixedMealTime
+        )
+        await analyzer.waitForFirstRequest()
+        let requestID = try XCTUnwrap(workflow.draft?.requestId)
+        store.saveError = SyntheticPendingDraftStoreError.transient
+        await analyzer.completeFirstRequest()
+        await workflow.waitForCurrentAnalysis()
+
+        XCTAssertEqual(workflow.draft?.state, .captured)
+        XCTAssertEqual(workflow.draft?.requestId, requestID)
+        XCTAssertEqual(workflow.draft?.sanitizedJPEG, jpegData)
+        XCTAssertEqual(workflow.draft?.note, "Keep this exact note")
+        XCTAssertEqual(store.draft?.state, .uploading)
+
+        store.saveError = nil
+        try workflow.retry()
+        await workflow.waitForCurrentAnalysis()
+        XCTAssertEqual(workflow.draft?.state, .needsReview)
+        XCTAssertEqual(workflow.draft?.requestId, requestID)
+    }
+
+    @MainActor
+    func testFailOncePhotoFixtureSharesAnalyzerAcrossRetryFactoryCalls() async throws {
+        let dependencies = AppLaunchDependencies.make(launchArguments: [
+            "-FixtureMealPhoto",
+            "-FixtureMealAnalysisFailOnce",
+            "-DisableNetwork",
+            "-ResetFixtureStore"
+        ])
+        let request = MealAnalysisRequest(
+            requestId: UUID(),
+            jpegData: try XCTUnwrap(dependencies.fixtureMealPhoto),
+            note: "fixture only",
+            locale: "en-SG",
+            timeZone: "Asia/Singapore",
+            mealTimestamp: fixedMealTime
+        )
+
+        let firstAnalyzer = try dependencies.mealAnalyzerFactory()
+        let firstError = await captureAsyncError {
+            try await firstAnalyzer.analyze(request)
+        }
+        XCTAssertEqual(firstError as? MealAnalysisError, .unavailable)
+        let retryAnalyzer = try dependencies.mealAnalyzerFactory()
+        let estimate = try await retryAnalyzer.analyze(request)
+
+        XCTAssertEqual(estimate.requestId, request.requestId)
+    }
+
+    func testTaskSixUIErrorMessagesNeverExposeRawWorkflowOrSystemText() {
+        let rawError = NSError(
+            domain: "private persistence response",
+            code: 500,
+            userInfo: [NSLocalizedDescriptionKey: "raw model body user@example.test"]
+        )
+
+        let workflowMessage = MealDraftPublicMessage.workflowError(rawError)
+
+        XCTAssertEqual(workflowMessage, MealDraftPublicMessage.storageFailure)
+        XCTAssertFalse(workflowMessage.contains("raw model body"))
+        XCTAssertEqual(
+            MealDraftPublicMessage.captureError(rawError),
+            MealDraftPublicMessage.photoFailure
+        )
     }
 
     @MainActor
@@ -1663,7 +1953,30 @@ final class MealAnalysisTests: XCTestCase {
 }
 
 private let requestId = UUID(uuidString: "12345678-1234-4123-8123-123456789abc")!
-private let jpegData = Data([0xff, 0xd8, 0xff, 0xe0, 0x01, 0x02, 0xff, 0xd9])
+private let jpegData: Data = {
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let pixels = Data([
+        0x20, 0x60, 0xa0, 0xff,
+        0xa0, 0x60, 0x20, 0xff,
+        0x30, 0x90, 0x50, 0xff,
+        0xd0, 0xb0, 0x40, 0xff
+    ])
+    let provider = CGDataProvider(data: pixels as CFData)!
+    let image = CGImage(
+        width: 2,
+        height: 2,
+        bitsPerComponent: 8,
+        bitsPerPixel: 32,
+        bytesPerRow: 8,
+        space: colorSpace,
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+        provider: provider,
+        decode: nil,
+        shouldInterpolate: false,
+        intent: .defaultIntent
+    )!
+    return ImageIOJPEGEncoder().encode(image, quality: 0.8)!
+}()
 private let fixedNow = Date(timeIntervalSince1970: 1_784_020_000)
 private let fixedMealTime = Date(timeIntervalSince1970: 1_784_000_000)
 
@@ -1692,6 +2005,19 @@ private func pendingDraft(state: PendingMealDraftState) throws -> PendingMealDra
             : nil,
         createdAt: fixedNow.addingTimeInterval(-60),
         updatedAt: fixedNow
+    )
+}
+
+@MainActor
+private func taskSixCoordinator(
+    pendingDraftStore: any PendingMealDraftStoring
+) throws -> AppCoordinator {
+    AppCoordinator(
+        health: FixtureHealthRepository(),
+        store: try SwiftDataAppStore.inMemory(),
+        cache: MemoryDashboardCache(),
+        pendingDraftStore: pendingDraftStore,
+        launchArguments: []
     )
 }
 
@@ -1790,6 +2116,35 @@ private func estimateData(_ mutate: (inout [String: Any]) -> Void) -> Data {
     ]
     mutate(&object)
     return try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+}
+
+private func applyParityMutation(_ mutation: String, to object: inout [String: Any]) {
+    switch mutation {
+    case "none":
+        return
+    case "whitespaceMealName":
+        object["mealName"] = " \n\t"
+    case "whitespaceConfidenceReason":
+        object["confidenceReasons"] = ["   "]
+    case "duplicateClarificationOptions":
+        object["clarification"] = [
+            "question": "Which portion?",
+            "impactDescription": "Portion changes the estimate.",
+            "options": ["Standard", "Standard"]
+        ]
+    case "derivedWarningAtLimit", "derivedWarningOverLimit":
+        var item = (object["items"] as! [[String: Any]])[0]
+        item["calories"] = ["lower": 1_000, "best": 1_000, "upper": 1_000]
+        item["proteinGrams"] = 1.0
+        item["carbohydrateGrams"] = 1.0
+        item["fatGrams"] = 1.0
+        item["fibreGrams"] = 0.0
+        object["items"] = [item]
+        let count = mutation == "derivedWarningAtLimit" ? 19 : 20
+        object["warnings"] = (0..<count).map { "warning-\($0)" }
+    default:
+        XCTFail("Unknown shared parity mutation: \(mutation)")
+    }
 }
 
 private func captureError<T>(_ operation: () throws -> T) -> Error? {
@@ -2270,18 +2625,38 @@ private final class ToggleModelContextSaver: ModelContextSaving {
 private final class MemoryPendingMealDraftStore: PendingMealDraftStoring {
     private(set) var draft: PendingMealDraft?
     private(set) var savedDrafts: [PendingMealDraft] = []
+    var loadError: Error?
+    var saveError: Error?
+    var deleteError: Error?
+    private(set) var loadCallCount = 0
+    private(set) var deleteCallCount = 0
 
-    func load() throws -> PendingMealDraft? { draft }
+    init(draft: PendingMealDraft? = nil) {
+        self.draft = draft
+    }
+
+    func load() throws -> PendingMealDraft? {
+        loadCallCount += 1
+        if let loadError { throw loadError }
+        return draft
+    }
 
     func save(_ draft: PendingMealDraft) throws {
+        if let saveError { throw saveError }
         try PendingMealDraftValidator.validate(draft)
         self.draft = draft
         savedDrafts.append(draft)
     }
 
     func delete() throws {
+        deleteCallCount += 1
+        if let deleteError { throw deleteError }
         draft = nil
     }
+}
+
+private enum SyntheticPendingDraftStoreError: Error {
+    case transient
 }
 
 private actor RecordingDraftAnalyzer: MealAnalyzing {

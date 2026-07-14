@@ -11,7 +11,8 @@ const UUID_PATTERN = "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 const boundedString = (maxLength) => ({
   type: "string",
   minLength: 1,
-  maxLength
+  maxLength,
+  pattern: "\\S"
 });
 
 const calorieRangeSchema = (maximum) => ({
@@ -79,6 +80,7 @@ const clarificationSchema = {
       type: "array",
       minItems: 2,
       maxItems: 4,
+      uniqueItems: true,
       items: boundedString(200)
     }
   }
@@ -114,6 +116,7 @@ export const mealEstimateJsonSchema = {
     confidence: { enum: ["high", "medium", "low"] },
     confidenceReasons: {
       type: "array",
+      minItems: 1,
       maxItems: 20,
       items: boundedString(500)
     },
@@ -180,6 +183,10 @@ export function validateMealEstimate(candidate, expectedRequestId) {
   }
   if (hasMacroEnergyMismatch(value.totals) && !value.warnings.includes("macroEnergyMismatch")) {
     value.warnings.push("macroEnergyMismatch");
+  }
+
+  if (!validateSchema(value)) {
+    return { ok: false, errors: validateSchema.errors };
   }
 
   return { ok: true, value };

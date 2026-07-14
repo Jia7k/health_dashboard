@@ -86,7 +86,10 @@ private actor FixtureMealAnalyzer: MealAnalyzing {
         )
     }
 
-    nonisolated static func pendingDraft(jpeg: Data) -> PendingMealDraft {
+    nonisolated static func pendingDraft(
+        jpeg: Data,
+        state: PendingMealDraftState = .needsReview
+    ) -> PendingMealDraft {
         let draftID = UUID(uuidString: "40000000-0000-4000-8000-000000000001")!
         let requestID = UUID(uuidString: "40000000-0000-4000-8000-000000000002")!
         return PendingMealDraft(
@@ -95,12 +98,45 @@ private actor FixtureMealAnalyzer: MealAnalyzing {
             mealTimestamp: mealTimestamp,
             note: "Less rice",
             sanitizedJPEG: jpeg,
-            estimate: estimate(requestID: requestID),
-            state: .needsReview,
-            lastPublicErrorCode: nil,
+            estimate: state == .needsReview ? estimate(requestID: requestID) : nil,
+            state: state,
+            lastPublicErrorCode: state == .failed
+                ? MealAnalysisPublicErrorCode.unavailable.rawValue
+                : nil,
             createdAt: mealTimestamp.addingTimeInterval(-60),
             updatedAt: mealTimestamp
         )
+    }
+}
+
+private actor FixtureUnavailableMealAnalyzer: MealAnalyzing {
+    func analyze(_: MealAnalysisRequest) async throws -> MealEstimate {
+        throw MealAnalysisError.unavailable
+    }
+}
+
+@MainActor
+private final class FixtureFailingPendingMealDraftStore: PendingMealDraftStoring {
+    enum Failure: Error { case save, delete }
+
+    private let base: any PendingMealDraftStoring
+    private let failsSave: Bool
+    private let failsDelete: Bool
+
+    init(base: any PendingMealDraftStoring, failsSave: Bool, failsDelete: Bool) {
+        self.base = base
+        self.failsSave = failsSave
+        self.failsDelete = failsDelete
+    }
+
+    func load() throws -> PendingMealDraft? { try base.load() }
+    func save(_ draft: PendingMealDraft) throws {
+        if failsSave { throw Failure.save }
+        try base.save(draft)
+    }
+    func delete() throws {
+        if failsDelete { throw Failure.delete }
+        try base.delete()
     }
 }
 
@@ -122,7 +158,7 @@ struct AppLaunchDependencies {
     let consentStore: AIConsentStore
     let aiSettings: AISettingsStore
     let fixtureMealPhoto: Data?
-    let fixtureMealAnalyzer: (any MealAnalyzing)?
+    let mealAnalyzerFactory: MealDraftWorkflow.AnalyzerFactory
 
     static func make(
         launchArguments: [String],
@@ -163,17 +199,35 @@ struct AppLaunchDependencies {
                     nutritionMode = .standard
                 }
                 let mealStore = SwiftDataMealStore(container: container)
-                let pendingDraftStore = SwiftDataPendingMealDraftStore(container: container)
+                let basePendingDraftStore = SwiftDataPendingMealDraftStore(container: container)
                 if launchArguments.contains("-FixtureNutritionMeal") {
                     try mealStore.save(FixtureNutritionMeal.visualQA())
                 }
-                if launchArguments.contains("-FixturePendingMealDraft"),
-                   let fixtureMealPhoto {
-                    try pendingDraftStore.save(
-                        FixtureMealAnalyzer.pendingDraft(jpeg: fixtureMealPhoto)
+                if (launchArguments.contains("-FixturePendingMealDraft")
+                    || launchArguments.contains("-FixturePendingFailedDraft")),
+                    let fixtureMealPhoto {
+                    let state: PendingMealDraftState = launchArguments.contains("-FixturePendingFailedDraft")
+                        ? .failed
+                        : .needsReview
+                    try basePendingDraftStore.save(
+                        FixtureMealAnalyzer.pendingDraft(jpeg: fixtureMealPhoto, state: state)
                     )
                 }
+                let failsPendingSave = launchArguments.contains("-FixturePendingDraftSaveFailure")
+                let failsPendingDelete = launchArguments.contains("-FixturePendingDraftDeleteFailure")
+                let pendingDraftStore: any PendingMealDraftStoring = failsPendingSave || failsPendingDelete
+                    ? FixtureFailingPendingMealDraftStore(
+                        base: basePendingDraftStore,
+                        failsSave: failsPendingSave,
+                        failsDelete: failsPendingDelete
+                    )
+                    : basePendingDraftStore
                 let nutritionHealth = FixtureNutritionHealthProvider(mode: nutritionMode)
+                let fixtureAnalyzer: any MealAnalyzing = fixturePhotoMode
+                    ? FixtureMealAnalyzer(
+                        failFirstRequest: launchArguments.contains("-FixtureMealAnalysisFailOnce")
+                    )
+                    : FixtureUnavailableMealAnalyzer()
                 return AppLaunchDependencies(
                     container: container,
                     health: FixtureHealthRepository(mode: mode),
@@ -191,14 +245,10 @@ struct AppLaunchDependencies {
                     consentStore: aiDependencies.consent,
                     aiSettings: aiDependencies.settings,
                     fixtureMealPhoto: fixtureMealPhoto,
-                    fixtureMealAnalyzer: fixturePhotoMode
-                        ? FixtureMealAnalyzer(
-                            failFirstRequest: launchArguments.contains("-FixtureMealAnalysisFailOnce")
-                        )
-                        : nil
+                    mealAnalyzerFactory: { fixtureAnalyzer }
                 )
             } catch {
-                fatalError("Unable to create the fixture app data store: \(error)")
+                fatalError("Unable to create the fixture app data store.")
             }
         }
 
@@ -226,7 +276,7 @@ struct AppLaunchDependencies {
             consentStore: aiDependencies.consent,
             aiSettings: aiDependencies.settings,
             fixtureMealPhoto: nil,
-            fixtureMealAnalyzer: nil
+            mealAnalyzerFactory: { try aiDependencies.settings.makeAnalyzer() }
         )
     }
 
@@ -308,25 +358,17 @@ struct HabitHealthSyncApp: App {
                 : launchArguments + ["-FixtureDashboard"]
         )
         let settings = dependencies.aiSettings
-        let analyzer = dependencies.fixtureMealAnalyzer
+        let isFixturePhoto = dependencies.fixtureMealPhoto != nil
         let workflow = MealDraftWorkflow(
             store: dependencies.pendingDraftStore,
+            initialDraft: coordinator.pendingMealDraft,
             consent: dependencies.consentStore,
-            analyzerFactory: {
-                if let analyzer { return analyzer }
-                return try settings.makeAnalyzer()
-            },
-            now: analyzer == nil
-                ? { Date() }
-                : { FixtureMealAnalyzer.mealTimestamp },
-            localeIdentifier: analyzer == nil
-                ? { Locale.current.identifier }
-                : { "en-SG" },
-            timeZoneIdentifier: analyzer == nil
-                ? { TimeZone.current.identifier }
-                : { "Asia/Singapore" },
-            onDraftChange: { [weak coordinator] in
-                coordinator?.reloadPendingMealDraft()
+            analyzerFactory: dependencies.mealAnalyzerFactory,
+            now: isFixturePhoto ? { FixtureMealAnalyzer.mealTimestamp } : { Date() },
+            localeIdentifier: isFixturePhoto ? { "en-SG" } : { Locale.current.identifier },
+            timeZoneIdentifier: isFixturePhoto ? { "Asia/Singapore" } : { TimeZone.current.identifier },
+            onDraftChange: { [weak coordinator] draft in
+                coordinator?.acceptPendingMealDraft(draft)
             }
         )
         _coordinator = StateObject(wrappedValue: coordinator)

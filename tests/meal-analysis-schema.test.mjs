@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   MEAL_ESTIMATE_SCHEMA_VERSION,
   mealEstimateJsonSchema,
@@ -263,6 +264,65 @@ test("adds a macro-energy mismatch warning without changing nutrition", () => {
   assert.equal(result.value.totals.calories.best, 1_220);
   assert.deepEqual(result.value.warnings, ["macroEnergyMismatch"]);
 });
+
+test("matches the shared iOS/proxy validation boundary fixtures", () => {
+  const fixture = JSON.parse(readFileSync(
+    new URL("./fixtures/meal-analysis-parity.json", import.meta.url),
+    "utf8"
+  ));
+  assert.equal(fixture.schemaVersion, MEAL_ESTIMATE_SCHEMA_VERSION);
+
+  for (const parityCase of fixture.cases) {
+    const value = applyParityMutation(validEstimate(), parityCase.mutation);
+    const result = validateMealEstimate(value, REQUEST_ID);
+    assert.equal(result.ok, parityCase.expectedValid, parityCase.id);
+    if (result.ok && parityCase.expectedWarningCount !== undefined) {
+      assert.equal(result.value.warnings.length, parityCase.expectedWarningCount, parityCase.id);
+    }
+  }
+});
+
+function applyParityMutation(value, mutation) {
+  switch (mutation) {
+    case "none":
+      break;
+    case "whitespaceMealName":
+      value.mealName = " \n\t";
+      break;
+    case "whitespaceConfidenceReason":
+      value.confidenceReasons = ["   "];
+      break;
+    case "duplicateClarificationOptions":
+      value.clarification = {
+        question: "Which portion?",
+        impactDescription: "Portion changes the estimate.",
+        options: ["Standard", "Standard"]
+      };
+      break;
+    case "derivedWarningAtLimit":
+      applyMismatch(value);
+      value.warnings = Array.from({ length: 19 }, (_, index) => `warning-${index}`);
+      break;
+    case "derivedWarningOverLimit":
+      applyMismatch(value);
+      value.warnings = Array.from({ length: 20 }, (_, index) => `warning-${index}`);
+      break;
+    default:
+      throw new Error(`Unknown parity mutation: ${mutation}`);
+  }
+  return value;
+}
+
+function applyMismatch(value) {
+  value.items = [item({
+    calories: { lower: 1_000, best: 1_000, upper: 1_000 },
+    proteinGrams: 1,
+    carbohydrateGrams: 1,
+    fatGrams: 1,
+    fibreGrams: 0
+  })];
+  value.totals = recalculateMealTotals(value.items);
+}
 
 function clarification(optionCount) {
   return {

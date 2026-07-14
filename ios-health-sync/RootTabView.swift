@@ -22,9 +22,9 @@ struct RootTabView: View {
     @State private var mealCapture: MealCaptureRequest?
     @State private var opensManualEntryAfterCapture = false
     @State private var showsMealReview = false
-    @State private var showsReviewCloseOptions = false
     @State private var replacementSource: MealPhotoSourceChoice?
     @State private var showsReplacementOptions = false
+    @State private var draftActionError: String?
 
     init(coordinator: AppCoordinator) {
         let preferences = UserDefaultsAISettingsPreferences()
@@ -139,33 +139,19 @@ struct RootTabView: View {
             }
             Button("Discard and Replace", role: .destructive) {
                 let source = replacementSource
-                replacementSource = nil
                 Task {
-                    try? await mealDraftWorkflow.discardDraft()
-                    coordinator.reloadPendingMealDraft()
-                    if let source { mealCapture = MealCaptureRequest(source: source) }
+                    do {
+                        try await mealDraftWorkflow.discardDraft()
+                        replacementSource = nil
+                        if let source { mealCapture = MealCaptureRequest(source: source) }
+                    } catch {
+                        draftActionError = MealDraftPublicMessage.storageFailure
+                    }
                 }
             }
             Button("Cancel", role: .cancel) { replacementSource = nil }
         } message: {
             Text("Only one sanitized-photo draft can be kept at a time.")
-        }
-        .confirmationDialog(
-            "Close meal review?",
-            isPresented: $showsReviewCloseOptions,
-            titleVisibility: .visible
-        ) {
-            Button("Keep Draft") { showsMealReview = false }
-            Button("Discard Draft", role: .destructive) {
-                Task {
-                    try? await mealDraftWorkflow.discardDraft()
-                    coordinator.reloadPendingMealDraft()
-                    showsMealReview = false
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Keeping the draft preserves the sanitized photo for later review.")
         }
         .sheet(item: $mealEditor) { request in
             MealEntryView(
@@ -200,13 +186,27 @@ struct RootTabView: View {
                 MealReviewView(
                     draft: draft,
                     onConfirm: confirmMealDraft,
-                    onCancel: { showsReviewCloseOptions = true },
+                    onSaveDraft: persistMealReview,
+                    onDiscardDraft: {
+                        do {
+                            try await mealDraftWorkflow.discardDraft()
+                            return nil
+                        } catch {
+                            return MealDraftPublicMessage.storageFailure
+                        }
+                    },
+                    onClose: { showsMealReview = false },
                     onManualEntry: {
                         showsMealReview = false
                         mealEditor = MealEditorRequest(meal: nil)
                     }
                 )
             }
+        }
+        .alert("Meal draft unavailable", isPresented: draftActionErrorBinding) {
+            Button("OK", role: .cancel) { draftActionError = nil }
+        } message: {
+            Text(draftActionError ?? MealDraftPublicMessage.storageFailure)
         }
         .task {
             await coordinator.refresh()
@@ -223,12 +223,16 @@ struct RootTabView: View {
             try coordinator.saveMeal(meal)
             return nil
         } catch {
-            return error.localizedDescription
+            return "The meal could not be saved. Try again."
         }
     }
 
     private func openCapture(_ source: MealPhotoSourceChoice) {
         coordinator.reloadPendingMealDraft()
+        guard coordinator.pendingDraftRestorationIssue != .storageUnavailable else {
+            draftActionError = MealDraftPublicMessage.storageFailure
+            return
+        }
         if coordinator.pendingMealDraft != nil {
             replacementSource = source
             showsReplacementOptions = true
@@ -245,7 +249,12 @@ struct RootTabView: View {
 
     private func openPendingDraft() {
         coordinator.reloadPendingMealDraft()
+        guard coordinator.pendingDraftRestorationIssue != .storageUnavailable else {
+            draftActionError = MealDraftPublicMessage.storageFailure
+            return
+        }
         guard let draft = coordinator.pendingMealDraft else { return }
+        mealDraftWorkflow.synchronizeRestoredDraft(draft)
         if draft.state == .needsReview, draft.estimate != nil {
             showsMealReview = true
         } else {
@@ -254,9 +263,20 @@ struct RootTabView: View {
     }
 
     private func presentMealReview() {
-        coordinator.reloadPendingMealDraft()
         mealCapture = nil
         DispatchQueue.main.async { showsMealReview = true }
+    }
+
+    private func persistMealReview(_ estimate: MealEstimate, timestamp: Date) -> String? {
+        do {
+            try mealDraftWorkflow.persistReview(
+                reviewedEstimate: estimate,
+                mealTimestamp: timestamp
+            )
+            return nil
+        } catch {
+            return MealDraftPublicMessage.storageFailure
+        }
     }
 
     private func confirmMealDraft(_ estimate: MealEstimate, timestamp: Date) -> String? {
@@ -269,8 +289,15 @@ struct RootTabView: View {
             showsMealReview = false
             return nil
         } catch {
-            return error.localizedDescription
+            return MealDraftPublicMessage.confirmationFailure
         }
+    }
+
+    private var draftActionErrorBinding: Binding<Bool> {
+        Binding(
+            get: { draftActionError != nil },
+            set: { if !$0 { draftActionError = nil } }
+        )
     }
 }
 

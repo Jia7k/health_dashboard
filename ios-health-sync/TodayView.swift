@@ -14,6 +14,9 @@ struct TodayView: View {
                     readinessBand
                     metricsBand
                     missionsBand
+                    if coordinator.pendingDraftRestorationIssue != nil {
+                        pendingDraftRestorationBand
+                    }
                     if coordinator.pendingMealDraft != nil { pendingMealDraftBand }
                     fuelBand
                 }
@@ -280,6 +283,37 @@ struct TodayView: View {
         .accessibilityLabel(pendingDraftTitle)
         .accessibilityHint("Opens the pending estimated meal draft")
         .accessibilityIdentifier("today.pendingMealDraft")
+    }
+
+    private var pendingDraftRestorationBand: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            switch coordinator.pendingDraftRestorationIssue {
+            case .storageUnavailable:
+                Label("Meal draft storage is temporarily unavailable.", systemImage: "externaldrive.badge.exclamationmark")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.yellow)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    coordinator.reloadPendingMealDraft()
+                } label: {
+                    Label("Retry Meal Draft", systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+            case .corruptDraftDiscarded:
+                Label("A damaged meal draft was discarded before it could be analyzed.", systemImage: "trash.slash")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.yellow)
+                    .fixedSize(horizontal: false, vertical: true)
+            case nil:
+                EmptyView()
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color(uiColor: .secondarySystemBackground))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("today.pendingDraftRestoration")
     }
 
     private var pendingDraftTitle: String {

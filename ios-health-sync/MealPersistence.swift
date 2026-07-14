@@ -244,6 +244,8 @@ enum PendingMealDraftStoreError: Error, Equatable {
     case invalidJPEG
     case invalidEstimate
     case invalidPublicErrorCode
+
+    var isStoredDataCorruption: Bool { true }
 }
 
 @MainActor

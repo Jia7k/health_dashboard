@@ -1,6 +1,11 @@
 import Combine
 import Foundation
 
+enum PendingMealDraftRestorationIssue: Equatable, Sendable {
+    case storageUnavailable
+    case corruptDraftDiscarded
+}
+
 @MainActor
 final class AppCoordinator: ObservableObject {
     @Published private(set) var snapshot: DashboardSnapshot?
@@ -15,6 +20,7 @@ final class AppCoordinator: ObservableObject {
     )
     @Published private(set) var nutritionErrorMessage: String?
     @Published private(set) var pendingMealDraft: PendingMealDraft?
+    @Published private(set) var pendingDraftRestorationIssue: PendingMealDraftRestorationIssue?
 
     private let health: any HealthDataProviding
     private let store: any AppStoring
@@ -188,15 +194,29 @@ final class AppCoordinator: ObservableObject {
     func reloadPendingMealDraft() {
         guard let pendingDraftStore else {
             pendingMealDraft = nil
+            pendingDraftRestorationIssue = nil
             return
         }
         do {
             pendingMealDraft = try pendingDraftStore.load()
-        } catch {
-            try? pendingDraftStore.delete()
+            pendingDraftRestorationIssue = nil
+        } catch let error as PendingMealDraftStoreError where error.isStoredDataCorruption {
             pendingMealDraft = nil
-            nutritionErrorMessage = "A damaged meal draft was discarded."
+            do {
+                try pendingDraftStore.delete()
+                pendingDraftRestorationIssue = .corruptDraftDiscarded
+            } catch {
+                pendingDraftRestorationIssue = .storageUnavailable
+            }
+        } catch {
+            pendingMealDraft = nil
+            pendingDraftRestorationIssue = .storageUnavailable
         }
+    }
+
+    func acceptPendingMealDraft(_ draft: PendingMealDraft?) {
+        pendingMealDraft = draft
+        pendingDraftRestorationIssue = nil
     }
 
     @discardableResult

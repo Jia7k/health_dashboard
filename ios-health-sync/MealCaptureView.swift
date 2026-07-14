@@ -190,6 +190,47 @@ enum MealDraftWorkflowError: Error, Equatable, LocalizedError {
     }
 }
 
+enum MealDraftPublicMessage {
+    static let storageFailure = "Meal draft changes could not be saved. Try again."
+    static let confirmationFailure = "The meal could not be confirmed. Try again."
+    static let photoFailure = "That photo could not be prepared. Choose another photo or use Manual Entry."
+
+    static func captureError(_ error: Error) -> String {
+        if let error = error as? PhotoPreprocessingError {
+            switch error {
+            case .invalidImage:
+                return "That photo could not be read. Choose another photo or use Manual Entry."
+            case .encodedInputTooLarge:
+                return "That photo file is too large. Choose a smaller photo or use Manual Entry."
+            case .imageDimensionsTooLarge:
+                return "That photo has too many pixels. Choose a smaller photo or use Manual Entry."
+            case .imageTooComplex:
+                return "That photo is too complex. Choose another photo or use Manual Entry."
+            }
+        }
+        if let error = error as? MealDraftWorkflowError {
+            switch error {
+            case .consentRequired:
+                return "Current AI consent is required before analysis."
+            case .replacementRequiresConfirmation:
+                return "Review or discard the existing meal draft first."
+            case .analysisAlreadyRunning:
+                return "A meal analysis is already running."
+            case .draftUnavailable:
+                return "The meal draft is unavailable. Try again."
+            }
+        }
+        return photoFailure
+    }
+
+    static func workflowError(_ error: Error) -> String {
+        if error is MealDraftWorkflowError {
+            return captureError(error)
+        }
+        return storageFailure
+    }
+}
+
 @MainActor
 final class MealDraftWorkflow: ObservableObject {
     typealias AnalyzerFactory = @MainActor () throws -> any MealAnalyzing
@@ -204,19 +245,20 @@ final class MealDraftWorkflow: ObservableObject {
     private let localeIdentifier: () -> String
     private let timeZoneIdentifier: () -> String
     private let makeUUID: () -> UUID
-    private let onDraftChange: () -> Void
+    private let onDraftChange: (PendingMealDraft?) -> Void
     private var generation: UInt64 = 0
     private var analysisTask: Task<Void, Never>?
 
     init(
         store: any PendingMealDraftStoring,
+        initialDraft: PendingMealDraft? = nil,
         consent: AIConsentStore,
         analyzerFactory: @escaping AnalyzerFactory,
         now: @escaping () -> Date = { Date() },
         localeIdentifier: @escaping () -> String = { Locale.current.identifier },
         timeZoneIdentifier: @escaping () -> String = { TimeZone.current.identifier },
         makeUUID: @escaping () -> UUID = { UUID() },
-        onDraftChange: @escaping () -> Void = {}
+        onDraftChange: @escaping (PendingMealDraft?) -> Void = { _ in }
     ) {
         self.store = store
         self.consent = consent
@@ -226,15 +268,15 @@ final class MealDraftWorkflow: ObservableObject {
         self.timeZoneIdentifier = timeZoneIdentifier
         self.makeUUID = makeUUID
         self.onDraftChange = onDraftChange
-        do {
-            draft = try store.load()
-        } catch {
-            try? store.delete()
-            draft = nil
-        }
+        draft = initialDraft
     }
 
     var captureTimestamp: Date { now() }
+
+    func synchronizeRestoredDraft(_ restoredDraft: PendingMealDraft?) {
+        guard analysisTask == nil else { return }
+        draft = restoredDraft
+    }
 
     func submit(
         sanitizedJPEG: Data,
@@ -291,6 +333,28 @@ final class MealDraftWorkflow: ObservableObject {
             throw MealDraftWorkflowError.consentRequired
         }
         try startUpload()
+    }
+
+    func persistReview(
+        reviewedEstimate: MealEstimate,
+        mealTimestamp: Date
+    ) throws {
+        guard var persisted = draft,
+              persisted.state == .needsReview,
+              persisted.estimate != nil else {
+            throw MealDraftWorkflowError.draftUnavailable
+        }
+        let estimate = try MealEstimateValidator.recalculated(reviewedEstimate)
+        guard estimate.requestId == persisted.requestId else {
+            throw PendingMealDraftValidationError.invalidEstimate
+        }
+        persisted.estimate = estimate
+        persisted.mealTimestamp = mealTimestamp
+        persisted.lastPublicErrorCode = nil
+        persisted.updatedAt = now()
+        try PendingMealDraftValidator.validate(persisted)
+        try store.save(persisted)
+        publish(persisted)
     }
 
     func waitForCurrentAnalysis() async {
@@ -422,7 +486,7 @@ final class MealDraftWorkflow: ObservableObject {
                     try store.save(draft)
                     publish(draft)
                 } catch {
-                    publish(nil)
+                    publishRetryableFallback(from: draft)
                 }
             } else {
                 persistFailure(publicCode(for: error), draft: draft)
@@ -454,8 +518,17 @@ final class MealDraftWorkflow: ObservableObject {
             try store.save(failed)
             publish(failed)
         } catch {
-            publish(nil)
+            publishRetryableFallback(from: draft)
         }
+    }
+
+    private func publishRetryableFallback(from draft: PendingMealDraft) {
+        var retryable = draft
+        retryable.state = .captured
+        retryable.estimate = nil
+        retryable.lastPublicErrorCode = nil
+        retryable.updatedAt = now()
+        publish(retryable)
     }
 
     private func publicCode(for error: Error) -> MealAnalysisPublicErrorCode {
@@ -484,7 +557,7 @@ final class MealDraftWorkflow: ObservableObject {
 
     private func publish(_ draft: PendingMealDraft?) {
         self.draft = draft
-        onDraftChange()
+        onDraftChange(draft)
     }
 }
 
@@ -586,7 +659,7 @@ struct MealCaptureView: View {
                 },
                 onFailure: { error in
                     showsCamera = false
-                    errorMessage = error.localizedDescription
+                    errorMessage = MealDraftPublicMessage.captureError(error)
                 },
                 onCancel: { showsCamera = false }
             )
@@ -612,14 +685,22 @@ struct MealCaptureView: View {
         ) {
             Button("Keep Draft") {
                 Task {
-                    try? await workflow.keepDraftAndCancel()
-                    onClose()
+                    do {
+                        try await workflow.keepDraftAndCancel()
+                        onClose()
+                    } catch {
+                        errorMessage = MealDraftPublicMessage.storageFailure
+                    }
                 }
             }
             Button("Discard Draft", role: .destructive) {
                 Task {
-                    try? await workflow.discardDraft()
-                    onClose()
+                    do {
+                        try await workflow.discardDraft()
+                        onClose()
+                    } catch {
+                        errorMessage = MealDraftPublicMessage.storageFailure
+                    }
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -627,6 +708,7 @@ struct MealCaptureView: View {
             Text("The sanitized photo exists only in this pending draft until you confirm or discard it.")
         }
         .onAppear {
+            synchronizePersistedDraftFields()
             guard !didOpenInitialSource else { return }
             didOpenInitialSource = true
             DispatchQueue.main.async { open(initialSource) }
@@ -637,6 +719,9 @@ struct MealCaptureView: View {
         }
         .onChange(of: workflow.draft?.state) { _, state in
             if state == .needsReview { onNeedsReview() }
+        }
+        .onChange(of: workflow.draft?.id) { _, _ in
+            synchronizePersistedDraftFields()
         }
         .onDisappear(perform: releaseImageState)
         .interactiveDismissDisabled(workflow.draft != nil)
@@ -654,17 +739,20 @@ struct MealCaptureView: View {
             .buttonStyle(.borderedProminent)
             .tint(.cyan)
             .foregroundStyle(.black)
+            .disabled(workflow.draft != nil)
             Button { open(.library) } label: {
                 Label("Choose Photo", systemImage: "photo.on.rectangle")
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.bordered)
+            .disabled(workflow.draft != nil)
             if fixtureJPEG != nil {
                 Button { open(.fixture) } label: {
                     Label("Use test photo", systemImage: "testtube.2")
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.bordered)
+                .disabled(workflow.draft != nil)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -676,7 +764,24 @@ struct MealCaptureView: View {
 
     @ViewBuilder
     private var photoBand: some View {
-        if preparation.isProcessing {
+        if let draft = workflow.draft, let image = UIImage(data: draft.sanitizedJPEG) {
+            VStack(alignment: .leading, spacing: 12) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: 280)
+                    .accessibilityLabel("Persisted sanitized food photo used for Retry")
+                Label("Persisted sanitized photo used for Retry", systemImage: "checkmark.shield.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.mint)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(Color(uiColor: .tertiarySystemBackground))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("mealCapture.photo")
+        } else if preparation.isProcessing {
             HStack(spacing: 12) {
                 ProgressView()
                 Text("Removing photo metadata")
@@ -732,6 +837,7 @@ struct MealCaptureView: View {
                 }
                 .accessibilityLabel("Optional meal note")
                 .accessibilityIdentifier("mealCapture.note.input")
+                .disabled(workflow.draft != nil)
                 .onChange(of: note) { _, value in
                     let result = MealCaptureNote.limit(value)
                     if result.didTruncate {
@@ -853,7 +959,7 @@ struct MealCaptureView: View {
                 )
             } catch {
                 guard !Task.isCancelled, sourceGeneration == activeGeneration else { return }
-                errorMessage = error.localizedDescription
+                errorMessage = MealDraftPublicMessage.captureError(error)
             }
         }
     }
@@ -877,7 +983,7 @@ struct MealCaptureView: View {
     }
 
     private func showPreparationError(_ error: Error) {
-        errorMessage = error.localizedDescription
+        errorMessage = MealDraftPublicMessage.captureError(error)
     }
 
     private func releaseImageState() {
@@ -979,7 +1085,7 @@ struct MealCaptureView: View {
         } catch MealDraftWorkflowError.consentRequired {
             showsConsent = true
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = MealDraftPublicMessage.workflowError(error)
         }
     }
 
@@ -989,8 +1095,14 @@ struct MealCaptureView: View {
         } catch MealDraftWorkflowError.consentRequired {
             showsConsent = true
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = MealDraftPublicMessage.workflowError(error)
         }
+    }
+
+    private func synchronizePersistedDraftFields() {
+        guard let draft = workflow.draft else { return }
+        note = draft.note ?? ""
+        noteWasTruncated = false
     }
 
     private func publicErrorTitle(_ rawCode: String?) -> String {
@@ -1103,8 +1215,11 @@ struct MealCameraPicker: UIViewControllerRepresentable {
 enum FixtureMealPhoto {
     static func makeJPEG() -> Data {
         let size = CGSize(width: 640, height: 480)
-        let renderer = UIGraphicsImageRenderer(size: size)
-        return renderer.jpegData(withCompressionQuality: 0.9) { context in
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let image = renderer.image { context in
             UIColor(red: 0.07, green: 0.11, blue: 0.16, alpha: 1).setFill()
             context.fill(CGRect(origin: .zero, size: size))
             UIColor(white: 0.92, alpha: 1).setFill()
@@ -1116,5 +1231,6 @@ enum FixtureMealPhoto {
             UIColor(red: 0.95, green: 0.82, blue: 0.42, alpha: 1).setFill()
             context.cgContext.fillEllipse(in: CGRect(x: 210, y: 275, width: 155, height: 95))
         }
+        return ImageIOJPEGEncoder().encode(image.cgImage!, quality: 0.9)!
     }
 }

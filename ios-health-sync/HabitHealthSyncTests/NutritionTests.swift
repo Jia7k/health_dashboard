@@ -1,5 +1,6 @@
 import XCTest
 import SwiftData
+import CoreGraphics
 @testable import HabitHealthSync
 
 private let dietaryFixtureInterval = DateInterval(
@@ -2825,7 +2826,7 @@ private func nutritionPendingDraftFixture() -> PendingMealDraft {
         requestId: requestID,
         mealTimestamp: Date(timeIntervalSince1970: 1_784_000_000),
         note: "Less rice",
-        sanitizedJPEG: Data([0xff, 0xd8, 0xff, 0xd9]),
+        sanitizedJPEG: nutritionPendingDraftJPEG,
         estimate: estimate,
         state: .needsReview,
         lastPublicErrorCode: nil,
@@ -2833,6 +2834,26 @@ private func nutritionPendingDraftFixture() -> PendingMealDraft {
         updatedAt: Date(timeIntervalSince1970: 1_784_000_000)
     )
 }
+
+private let nutritionPendingDraftJPEG: Data = {
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let pixels = Data([0x20, 0x60, 0xa0, 0xff])
+    let provider = CGDataProvider(data: pixels as CFData)!
+    let image = CGImage(
+        width: 1,
+        height: 1,
+        bitsPerComponent: 8,
+        bitsPerPixel: 32,
+        bytesPerRow: 4,
+        space: colorSpace,
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+        provider: provider,
+        decode: nil,
+        shouldInterpolate: false,
+        intent: .defaultIntent
+    )!
+    return ImageIOJPEGEncoder().encode(image, quality: 0.8)!
+}()
 
 @MainActor
 private extension SwiftDataMealStore {

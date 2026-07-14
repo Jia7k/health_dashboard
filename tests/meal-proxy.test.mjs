@@ -48,7 +48,7 @@ function validEstimate() {
       fibreGrams: 3
     },
     confidence: "medium",
-    confidenceReasons: [],
+    confidenceReasons: ["Portion is visible"],
     assumptions: [],
     clarification: null,
     warnings: []

@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 enum MealAnalysisError: Error, Equatable, Sendable {
     case invalidEndpoint
@@ -314,7 +316,8 @@ enum PendingMealDraftValidator {
         guard !draft.sanitizedJPEG.isEmpty,
               draft.sanitizedJPEG.count <= maximumJPEGBytes,
               draft.sanitizedJPEG.starts(with: [0xff, 0xd8, 0xff]),
-              draft.sanitizedJPEG.suffix(2) == Data([0xff, 0xd9]) else {
+              draft.sanitizedJPEG.suffix(2) == Data([0xff, 0xd9]),
+              isStructurallyValidSanitizedJPEG(draft.sanitizedJPEG) else {
             throw PendingMealDraftValidationError.invalidJPEG
         }
 
@@ -345,6 +348,41 @@ enum PendingMealDraftValidator {
                 throw PendingMealDraftValidationError.invalidPublicErrorCode
             }
         }
+    }
+
+    private static func isStructurallyValidSanitizedJPEG(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(
+            data as CFData,
+            [kCGImageSourceShouldCache: false] as CFDictionary
+        ),
+        CGImageSourceGetCount(source) == 1,
+        CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+        let type = CGImageSourceGetType(source),
+        UTType(type as String)?.conforms(to: .jpeg) == true,
+        let properties = CGImageSourceCopyPropertiesAtIndex(
+            source,
+            0,
+            [kCGImageSourceShouldCache: false] as CFDictionary
+        ) as? [CFString: Any],
+        let width = pixelDimension(properties[kCGImagePropertyPixelWidth]),
+        let height = pixelDimension(properties[kCGImagePropertyPixelHeight]),
+        width <= 1_600,
+        height <= 1_600,
+        width <= 2_560_000 / height else {
+            return false
+        }
+        return true
+    }
+
+    private static func pixelDimension(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID() else {
+            return nil
+        }
+        let dimension = Int(truncating: number)
+        return dimension > 0 && number.compare(NSNumber(value: dimension)) == .orderedSame
+            ? dimension
+            : nil
     }
 }
 
