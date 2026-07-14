@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import UIKit
@@ -31,90 +32,374 @@ enum PhotoPreprocessingError: Error, Equatable, LocalizedError, Sendable {
     }
 }
 
+enum MealPhotoStagingItemKind: Equatable, Sendable {
+    case regularFile
+    case directory
+    case symbolicLink
+    case other
+    case missing
+}
+
+protocol MealPhotoStagingFileOperating: Sendable {
+    func removeFile(at url: URL) throws
+    func itemKind(at url: URL) throws -> MealPhotoStagingItemKind
+}
+
+struct DarwinMealPhotoStagingFileOperations: MealPhotoStagingFileOperating {
+    func removeFile(at url: URL) throws {
+        while true {
+            let result = url.path.withCString { Darwin.unlink($0) }
+            if result == 0 { return }
+            let code = errno
+            if code == EINTR { continue }
+            if code == ENOENT || code == ENOTDIR { return }
+            throw Self.error(code)
+        }
+    }
+
+    func itemKind(at url: URL) throws -> MealPhotoStagingItemKind {
+        var status = stat()
+        while true {
+            let result = url.path.withCString { Darwin.lstat($0, &status) }
+            if result == 0 {
+                switch status.st_mode & mode_t(S_IFMT) {
+                case mode_t(S_IFREG): return .regularFile
+                case mode_t(S_IFDIR): return .directory
+                case mode_t(S_IFLNK): return .symbolicLink
+                default: return .other
+                }
+            }
+            let code = errno
+            if code == EINTR { continue }
+            if code == ENOENT || code == ENOTDIR { return .missing }
+            throw Self.error(code)
+        }
+    }
+
+    private static func error(_ code: Int32) -> Error {
+        NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+    }
+}
+
 final class TemporaryMealPhotoFile: @unchecked Sendable {
+    static let stagingDirectory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("MealPhotoStaging", isDirectory: true)
+
     let url: URL
 
     private let lock = NSLock()
-    private var needsCleanup = true
+    private let fileOperations: any MealPhotoStagingFileOperating
+    private var cleanupState = CleanupState.needsCleanup
 
-    private init(url: URL) {
+    private enum CleanupState {
+        case needsCleanup
+        case cleaning
+        case cleaned
+    }
+
+    private init(
+        url: URL,
+        fileOperations: any MealPhotoStagingFileOperating
+    ) {
         self.url = url
+        self.fileOperations = fileOperations
     }
 
     static func copying(
         _ sourceURL: URL,
-        into destinationDirectory: URL = FileManager.default.temporaryDirectory,
+        into destinationDirectory: URL = TemporaryMealPhotoFile.stagingDirectory,
         maximumEncodedBytes: Int = PhotoPreprocessor.defaultMaximumEncodedInputBytes,
-        fileManager: FileManager = .default
+        fileOperations: any MealPhotoStagingFileOperating = DarwinMealPhotoStagingFileOperations(),
+        onSourceDescriptorValidated: () throws -> Void = {}
     ) throws -> TemporaryMealPhotoFile {
-        guard maximumEncodedBytes > 0 else {
+        let encodedByteLimit = min(
+            maximumEncodedBytes,
+            PhotoPreprocessor.defaultMaximumEncodedInputBytes
+        )
+        guard encodedByteLimit > 0 else {
             throw PhotoPreprocessingError.encodedInputTooLarge
         }
         try Task.checkCancellation()
 
-        if let size = try? fileManager.attributesOfItem(atPath: sourceURL.path)[.size] as? NSNumber,
-           size.int64Value > Int64(maximumEncodedBytes) {
+        let sourceFlags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
+        let sourceDescriptor = try openDescriptor(at: sourceURL, flags: sourceFlags)
+        defer { _ = Darwin.close(sourceDescriptor) }
+
+        let sourceStatus = try fileStatus(for: sourceDescriptor)
+        guard sourceStatus.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
+            throw PhotoPreprocessingError.invalidImage
+        }
+        guard sourceStatus.st_size > 0 else {
+            throw PhotoPreprocessingError.invalidImage
+        }
+        guard sourceStatus.st_size <= off_t(encodedByteLimit) else {
             throw PhotoPreprocessingError.encodedInputTooLarge
         }
+        try Task.checkCancellation()
+        try onSourceDescriptorValidated()
+        try Task.checkCancellation()
 
-        try fileManager.createDirectory(
-            at: destinationDirectory,
-            withIntermediateDirectories: true
+        let directoryDescriptor = try openStagingDirectory(destinationDirectory)
+        defer { _ = Darwin.close(directoryDescriptor) }
+
+        let filename = "meal-photo-\(UUID().uuidString).source"
+        let destinationURL = destinationDirectory.appendingPathComponent(filename)
+        let destinationFlags = O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC
+        let destinationDescriptor = try openDescriptor(
+            named: filename,
+            relativeTo: directoryDescriptor,
+            flags: destinationFlags,
+            mode: mode_t(0o600)
         )
-        let destinationURL = destinationDirectory
-            .appendingPathComponent("meal-photo-\(UUID().uuidString)")
-            .appendingPathExtension("source")
-        guard fileManager.createFile(atPath: destinationURL.path, contents: nil) else {
-            throw PhotoPreprocessingError.invalidImage
+        let temporary = TemporaryMealPhotoFile(
+            url: destinationURL,
+            fileOperations: fileOperations
+        )
+        var completed = false
+        defer {
+            if !completed { temporary.cleanup() }
         }
+        defer { _ = Darwin.close(destinationDescriptor) }
 
-        do {
-            let input = try FileHandle(forReadingFrom: sourceURL)
-            let output = try FileHandle(forWritingTo: destinationURL)
-            defer {
-                try? input.close()
-                try? output.close()
-            }
+        try setMode(mode_t(0o600), for: destinationDescriptor)
 
-            var copiedBytes = 0
-            while let chunk = try input.read(upToCount: 64 * 1_024), !chunk.isEmpty {
-                try Task.checkCancellation()
-                guard chunk.count <= maximumEncodedBytes - copiedBytes else {
-                    throw PhotoPreprocessingError.encodedInputTooLarge
-                }
-                try output.write(contentsOf: chunk)
-                copiedBytes += chunk.count
-            }
+        var buffer = [UInt8](repeating: 0, count: 64 * 1_024)
+        var copiedBytes = 0
+        while true {
             try Task.checkCancellation()
-            guard copiedBytes > 0 else {
+            let readCount = buffer.withUnsafeMutableBytes { bytes in
+                Darwin.read(sourceDescriptor, bytes.baseAddress, bytes.count)
+            }
+            if readCount == 0 { break }
+            if readCount < 0 {
+                if errno == EINTR { continue }
                 throw PhotoPreprocessingError.invalidImage
             }
-            return TemporaryMealPhotoFile(url: destinationURL)
-        } catch let error as PhotoPreprocessingError {
-            try? fileManager.removeItem(at: destinationURL)
-            throw error
-        } catch is CancellationError {
-            try? fileManager.removeItem(at: destinationURL)
-            throw CancellationError()
-        } catch {
-            try? fileManager.removeItem(at: destinationURL)
+
+            let chunkCount = Int(readCount)
+            guard chunkCount <= encodedByteLimit - copiedBytes else {
+                throw PhotoPreprocessingError.encodedInputTooLarge
+            }
+            var writtenBytes = 0
+            while writtenBytes < chunkCount {
+                try Task.checkCancellation()
+                let writeCount = buffer.withUnsafeBytes { bytes in
+                    Darwin.write(
+                        destinationDescriptor,
+                        bytes.baseAddress?.advanced(by: writtenBytes),
+                        chunkCount - writtenBytes
+                    )
+                }
+                if writeCount < 0 {
+                    if errno == EINTR { continue }
+                    throw PhotoPreprocessingError.invalidImage
+                }
+                guard writeCount > 0 else {
+                    throw PhotoPreprocessingError.invalidImage
+                }
+                writtenBytes += Int(writeCount)
+            }
+            copiedBytes += chunkCount
+        }
+        try Task.checkCancellation()
+        guard copiedBytes > 0 else {
             throw PhotoPreprocessingError.invalidImage
+        }
+        completed = true
+        return temporary
+    }
+
+    static func scavengeStaleFiles(
+        in directory: URL = TemporaryMealPhotoFile.stagingDirectory
+    ) {
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
+        guard let descriptor = try? openDescriptor(at: directory, flags: flags) else {
+            return
+        }
+        guard let stream = Darwin.fdopendir(descriptor) else {
+            _ = Darwin.close(descriptor)
+            return
+        }
+        defer { _ = Darwin.closedir(stream) }
+
+        let directoryDescriptor = Darwin.dirfd(stream)
+        while let entry = nextDirectoryEntry(from: stream) {
+            let filename = withUnsafePointer(to: &entry.pointee.d_name.0) {
+                String(cString: $0)
+            }
+            guard isExactStagedFilename(filename) else { continue }
+            guard isRegularFile(
+                named: filename,
+                relativeTo: directoryDescriptor
+            ) else {
+                continue
+            }
+            removeFile(named: filename, relativeTo: directoryDescriptor)
         }
     }
 
-    func cleanup(fileManager: FileManager = .default) {
-        let shouldRemove = lock.withLock {
-            guard needsCleanup else { return false }
-            needsCleanup = false
+    func cleanup() {
+        let shouldAttempt = lock.withLock {
+            guard cleanupState == .needsCleanup else { return false }
+            cleanupState = .cleaning
             return true
         }
-        if shouldRemove {
-            try? fileManager.removeItem(at: url)
+        guard shouldAttempt else { return }
+
+        let cleaned: Bool
+        do {
+            try fileOperations.removeFile(at: url)
+            cleaned = true
+        } catch {
+            cleaned = (try? fileOperations.itemKind(at: url)) == .missing
+        }
+        lock.withLock {
+            cleanupState = cleaned ? .cleaned : .needsCleanup
         }
     }
 
     deinit {
         cleanup()
+    }
+
+    private static func openStagingDirectory(_ directory: URL) throws -> Int32 {
+        while directory.path.withCString({ Darwin.mkdir($0, mode_t(0o700)) }) != 0 {
+            let code = errno
+            if code == EINTR {
+                try Task.checkCancellation()
+                continue
+            }
+            if code == EEXIST { break }
+            throw PhotoPreprocessingError.invalidImage
+        }
+
+        let descriptor = try openDescriptor(
+            at: directory,
+            flags: O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        )
+        do {
+            let status = try fileStatus(for: descriptor)
+            guard status.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) else {
+                throw PhotoPreprocessingError.invalidImage
+            }
+            try setMode(mode_t(0o700), for: descriptor)
+            return descriptor
+        } catch {
+            _ = Darwin.close(descriptor)
+            throw error
+        }
+    }
+
+    private static func openDescriptor(at url: URL, flags: Int32) throws -> Int32 {
+        while true {
+            let descriptor = url.path.withCString { Darwin.open($0, flags) }
+            if descriptor >= 0 { return descriptor }
+            if errno == EINTR {
+                try Task.checkCancellation()
+                continue
+            }
+            throw PhotoPreprocessingError.invalidImage
+        }
+    }
+
+    private static func openDescriptor(
+        named filename: String,
+        relativeTo directoryDescriptor: Int32,
+        flags: Int32,
+        mode: mode_t
+    ) throws -> Int32 {
+        while true {
+            let descriptor = filename.withCString {
+                Darwin.openat(directoryDescriptor, $0, flags, mode)
+            }
+            if descriptor >= 0 { return descriptor }
+            if errno == EINTR {
+                try Task.checkCancellation()
+                continue
+            }
+            throw PhotoPreprocessingError.invalidImage
+        }
+    }
+
+    private static func fileStatus(for descriptor: Int32) throws -> stat {
+        var status = stat()
+        while Darwin.fstat(descriptor, &status) != 0 {
+            if errno == EINTR {
+                try Task.checkCancellation()
+                continue
+            }
+            throw PhotoPreprocessingError.invalidImage
+        }
+        return status
+    }
+
+    private static func setMode(_ mode: mode_t, for descriptor: Int32) throws {
+        while Darwin.fchmod(descriptor, mode) != 0 {
+            if errno == EINTR {
+                try Task.checkCancellation()
+                continue
+            }
+            throw PhotoPreprocessingError.invalidImage
+        }
+    }
+
+    private static func nextDirectoryEntry(
+        from stream: UnsafeMutablePointer<DIR>
+    ) -> UnsafeMutablePointer<dirent>? {
+        while true {
+            errno = 0
+            if let entry = Darwin.readdir(stream) { return entry }
+            if errno == EINTR { continue }
+            return nil
+        }
+    }
+
+    private static func isRegularFile(
+        named filename: String,
+        relativeTo directoryDescriptor: Int32
+    ) -> Bool {
+        var status = stat()
+        while true {
+            let result = filename.withCString {
+                Darwin.fstatat(
+                    directoryDescriptor,
+                    $0,
+                    &status,
+                    AT_SYMLINK_NOFOLLOW
+                )
+            }
+            if result == 0 {
+                return status.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG)
+            }
+            if errno == EINTR { continue }
+            return false
+        }
+    }
+
+    private static func removeFile(
+        named filename: String,
+        relativeTo directoryDescriptor: Int32
+    ) {
+        while true {
+            let result = filename.withCString {
+                Darwin.unlinkat(directoryDescriptor, $0, 0)
+            }
+            if result == 0 { return }
+            if errno == EINTR { continue }
+            return
+        }
+    }
+
+    private static func isExactStagedFilename(_ filename: String) -> Bool {
+        let prefix = "meal-photo-"
+        let suffix = ".source"
+        guard filename.hasPrefix(prefix), filename.hasSuffix(suffix) else {
+            return false
+        }
+        let uuidStart = filename.index(filename.startIndex, offsetBy: prefix.count)
+        let uuidEnd = filename.index(filename.endIndex, offsetBy: -suffix.count)
+        guard uuidStart < uuidEnd else { return false }
+        return UUID(uuidString: String(filename[uuidStart..<uuidEnd])) != nil
     }
 }
 

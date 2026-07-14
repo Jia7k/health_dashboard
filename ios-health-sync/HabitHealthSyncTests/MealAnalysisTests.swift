@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import ImageIO
 import UniformTypeIdentifiers
 import XCTest
@@ -745,6 +746,219 @@ final class MealAnalysisTests: XCTestCase {
         )
     }
 
+    func testTemporaryPhotoCopyRejectsSymlinkFIFOEmptyAndMissingSourcesWithoutHanging() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("task5-secure-source-\(UUID().uuidString)", isDirectory: true)
+        let sourceDirectory = root.appendingPathComponent("source", isDirectory: true)
+        let stagingDirectory = root.appendingPathComponent("staging", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let regularURL = sourceDirectory.appendingPathComponent("regular.jpg")
+        try Data("synthetic-source".utf8).write(to: regularURL)
+        let symlinkURL = sourceDirectory.appendingPathComponent("linked.jpg")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: regularURL)
+        XCTAssertEqual(
+            captureError {
+                try TemporaryMealPhotoFile.copying(symlinkURL, into: stagingDirectory)
+            } as? PhotoPreprocessingError,
+            .invalidImage
+        )
+
+        let fifoURL = sourceDirectory.appendingPathComponent("pipe.jpg")
+        XCTAssertEqual(mkfifo(fifoURL.path, mode_t(0o600)), 0)
+        let fifoKeeper = Darwin.open(fifoURL.path, O_RDWR | O_NONBLOCK | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(fifoKeeper, 0)
+        defer { if fifoKeeper >= 0 { _ = Darwin.close(fifoKeeper) } }
+        XCTAssertEqual(
+            captureError {
+                try TemporaryMealPhotoFile.copying(fifoURL, into: stagingDirectory)
+            } as? PhotoPreprocessingError,
+            .invalidImage
+        )
+
+        let emptyURL = sourceDirectory.appendingPathComponent("empty.jpg")
+        XCTAssertTrue(FileManager.default.createFile(atPath: emptyURL.path, contents: nil))
+        XCTAssertEqual(
+            captureError {
+                try TemporaryMealPhotoFile.copying(emptyURL, into: stagingDirectory)
+            } as? PhotoPreprocessingError,
+            .invalidImage
+        )
+        XCTAssertEqual(
+            captureError {
+                try TemporaryMealPhotoFile.copying(
+                    sourceDirectory.appendingPathComponent("missing.jpg"),
+                    into: stagingDirectory
+                )
+            } as? PhotoPreprocessingError,
+            .invalidImage
+        )
+        XCTAssertEqual(
+            (try? FileManager.default.contentsOfDirectory(
+                at: stagingDirectory,
+                includingPropertiesForKeys: nil
+            )) ?? [],
+            []
+        )
+    }
+
+    func testTemporaryPhotoCopyReadsOpenedDescriptorAfterSourcePathIsSwapped() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("task5-descriptor-identity-\(UUID().uuidString)", isDirectory: true)
+        let stagingDirectory = root.appendingPathComponent("staging", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sourceURL = root.appendingPathComponent("source.jpg")
+        let openedURL = root.appendingPathComponent("opened.jpg")
+        let openedBytes = Data("opened-descriptor-bytes".utf8)
+        let replacementBytes = Data("replacement-path-bytes".utf8)
+        try openedBytes.write(to: sourceURL)
+
+        let temporary = try TemporaryMealPhotoFile.copying(
+            sourceURL,
+            into: stagingDirectory,
+            maximumEncodedBytes: 1_024,
+            onSourceDescriptorValidated: {
+                try FileManager.default.moveItem(at: sourceURL, to: openedURL)
+                try replacementBytes.write(to: sourceURL)
+            }
+        )
+        defer { temporary.cleanup() }
+
+        XCTAssertEqual(try Data(contentsOf: temporary.url), openedBytes)
+        var status = stat()
+        XCTAssertEqual(Darwin.lstat(temporary.url.path, &status), 0)
+        XCTAssertEqual(status.st_mode & mode_t(0o777), mode_t(0o600))
+    }
+
+    func testTemporaryPhotoCopyEnforcesStreamCeilingWhenOpenedFileGrows() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("task5-growing-source-\(UUID().uuidString)", isDirectory: true)
+        let stagingDirectory = root.appendingPathComponent("staging", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sourceURL = root.appendingPathComponent("source.jpg")
+        try Data(repeating: 0x41, count: 8).write(to: sourceURL)
+        XCTAssertEqual(
+            captureError {
+                try TemporaryMealPhotoFile.copying(
+                    sourceURL,
+                    into: stagingDirectory,
+                    maximumEncodedBytes: 12,
+                    onSourceDescriptorValidated: {
+                        let handle = try FileHandle(forWritingTo: sourceURL)
+                        defer { try? handle.close() }
+                        try handle.seekToEnd()
+                        try handle.write(contentsOf: Data(repeating: 0x42, count: 8))
+                    }
+                )
+            } as? PhotoPreprocessingError,
+            .encodedInputTooLarge
+        )
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(
+                at: stagingDirectory,
+                includingPropertiesForKeys: nil
+            ),
+            []
+        )
+    }
+
+    func testTemporaryPhotoCleanupRetriesFailureAndBecomesIdempotentAfterSuccess() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("task5-cleanup-retry-\(UUID().uuidString)", isDirectory: true)
+        let stagingDirectory = root.appendingPathComponent("staging", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sourceURL = root.appendingPathComponent("source.jpg")
+        try Data("cleanup-retry".utf8).write(to: sourceURL)
+        let operations = FailingOnceMealPhotoStagingFileOperations()
+        let temporary = try TemporaryMealPhotoFile.copying(
+            sourceURL,
+            into: stagingDirectory,
+            fileOperations: operations
+        )
+
+        temporary.cleanup()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: temporary.url.path))
+        XCTAssertEqual(operations.removeAttempts, 1)
+
+        temporary.cleanup()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: temporary.url.path))
+        XCTAssertEqual(operations.removeAttempts, 2)
+
+        temporary.cleanup()
+        XCTAssertEqual(operations.removeAttempts, 2)
+    }
+
+    func testLaunchScavengerRemovesOnlyRegularExactStagedNamesAndIsIdempotent() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("task5-launch-scavenger-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let staleURL = root.appendingPathComponent("meal-photo-\(UUID().uuidString).source")
+        let unrelatedURL = root.appendingPathComponent("notes.source")
+        let similarURL = root.appendingPathComponent("meal-photo-not-a-uuid.source")
+        let directoryURL = root.appendingPathComponent("meal-photo-\(UUID().uuidString).source")
+        let symlinkURL = root.appendingPathComponent("meal-photo-\(UUID().uuidString).source")
+        let symlinkTargetURL = root.appendingPathComponent("keep-target.txt")
+        try Data("stale".utf8).write(to: staleURL)
+        try Data("unrelated".utf8).write(to: unrelatedURL)
+        try Data("similar".utf8).write(to: similarURL)
+        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: false)
+        try Data("target".utf8).write(to: symlinkTargetURL)
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: symlinkTargetURL)
+
+        TemporaryMealPhotoFile.scavengeStaleFiles(in: root)
+        TemporaryMealPhotoFile.scavengeStaleFiles(in: root)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staleURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelatedURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: similarURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directoryURL.path))
+        XCTAssertNotNil(try FileManager.default.destinationOfSymbolicLink(atPath: symlinkURL.path))
+        XCTAssertEqual(try Data(contentsOf: symlinkTargetURL), Data("target".utf8))
+    }
+
+    func testLaunchScavengerDoesNotFollowStagingDirectorySymlink() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("task5-scavenger-directory-link-\(UUID().uuidString)", isDirectory: true)
+        let targetDirectory = root.appendingPathComponent("target", isDirectory: true)
+        let stagingLink = root.appendingPathComponent("MealPhotoStaging", isDirectory: true)
+        try FileManager.default.createDirectory(at: targetDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let targetFile = targetDirectory
+            .appendingPathComponent("meal-photo-\(UUID().uuidString).source")
+        try Data("must-remain".utf8).write(to: targetFile)
+        try FileManager.default.createSymbolicLink(
+            at: stagingLink,
+            withDestinationURL: targetDirectory
+        )
+
+        TemporaryMealPhotoFile.scavengeStaleFiles(in: stagingLink)
+
+        XCTAssertEqual(try Data(contentsOf: targetFile), Data("must-remain".utf8))
+    }
+
+    func testAppLaunchInvokesPhotoStagingScavengerBeforeFixturePhotoCreation() throws {
+        let iosDirectory = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let source = try String(
+            contentsOf: iosDirectory.appendingPathComponent("HabitHealthSyncApp.swift"),
+            encoding: .utf8
+        )
+        let scavenger = try XCTUnwrap(source.range(of: "TemporaryMealPhotoFile.scavengeStaleFiles()"))
+        let fixturePhoto = try XCTUnwrap(source.range(of: "FixtureMealPhoto.makeJPEG()"))
+
+        XCTAssertLessThan(scavenger.lowerBound, fixturePhoto.lowerBound)
+    }
+
     func testPhotoPreprocessorObservesCancellationAfterAnActiveEncodeAttempt() async throws {
         let input = try metadataRichJPEG(width: 640, height: 480)
         let encoder = BlockingJPEGEncoder()
@@ -1053,6 +1267,36 @@ final class MealAnalysisTests: XCTestCase {
 
         XCTAssertEqual(error as? AISettingsError, .connectionUnavailable)
         XCTAssertEqual(requestCount.value, 1)
+    }
+
+    func testConnectionProbeCancelsOversizedChunkedResponseWithoutContentLength() async throws {
+        let exactEnvelope = connectionProbeErrorData()
+        let oversizedWhitespace = Data(
+            repeating: 0x20,
+            count: URLSessionMealConnectionTester.maximumResponseBytes + 1
+        )
+        MealAnalysisURLProtocol.install { request in
+            MealAnalysisURLProtocol.Stub(
+                response: HTTPURLResponse(
+                    url: try XCTUnwrap(request.url),
+                    statusCode: 415,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "application/json"]
+                )!,
+                data: Data(),
+                streamedChunks: [exactEnvelope, oversizedWhitespace, Data("   ".utf8)],
+                streamDelay: 0.03
+            )
+        }
+        let tester = URLSessionMealConnectionTester(urlProtocolClass: MealAnalysisURLProtocol.self)
+
+        let error = await captureAsyncError {
+            try await tester.test(configuration: connectionProbeConfiguration())
+        }
+
+        XCTAssertEqual(error as? AISettingsError, .connectionUnavailable)
+        XCTAssertEqual(MealAnalysisURLProtocol.deliveredStreamChunkCount, 2)
+        XCTAssertGreaterThanOrEqual(MealAnalysisURLProtocol.stopLoadingCount, 1)
     }
 
     @MainActor
@@ -1606,23 +1850,79 @@ private actor DelayedMealConnectionTester: MealConnectionTesting {
     }
 }
 
+private final class FailingOnceMealPhotoStagingFileOperations:
+    MealPhotoStagingFileOperating,
+    @unchecked Sendable
+{
+    private enum SyntheticFailure: Error {
+        case removal
+    }
+
+    private let base = DarwinMealPhotoStagingFileOperations()
+    private let lock = NSLock()
+    private var storedRemoveAttempts = 0
+
+    var removeAttempts: Int { lock.withLock { storedRemoveAttempts } }
+
+    func removeFile(at url: URL) throws {
+        let shouldFail = lock.withLock {
+            storedRemoveAttempts += 1
+            return storedRemoveAttempts == 1
+        }
+        if shouldFail { throw SyntheticFailure.removal }
+        try base.removeFile(at: url)
+    }
+
+    func itemKind(at url: URL) throws -> MealPhotoStagingItemKind {
+        try base.itemKind(at: url)
+    }
+
+}
+
 private final class MealAnalysisURLProtocol: URLProtocol, @unchecked Sendable {
     struct Stub {
         let response: HTTPURLResponse
         let data: Data
+        let streamedChunks: [Data]?
+        let streamDelay: TimeInterval
+
+        init(
+            response: HTTPURLResponse,
+            data: Data,
+            streamedChunks: [Data]? = nil,
+            streamDelay: TimeInterval = 0
+        ) {
+            self.response = response
+            self.data = data
+            self.streamedChunks = streamedChunks
+            self.streamDelay = streamDelay
+        }
     }
 
     typealias Handler = (URLRequest) throws -> Stub
 
     private static let lock = NSLock()
     private static var storedHandler: Handler?
+    private static var storedStopLoadingCount = 0
+    private static var storedDeliveredStreamChunkCount = 0
+    private let stateLock = NSLock()
+    private var isStopped = false
+
+    static var stopLoadingCount: Int { lock.withLock { storedStopLoadingCount } }
+    static var deliveredStreamChunkCount: Int {
+        lock.withLock { storedDeliveredStreamChunkCount }
+    }
 
     static func install(_ handler: @escaping Handler) {
         lock.withLock { storedHandler = handler }
     }
 
     static func reset() {
-        lock.withLock { storedHandler = nil }
+        lock.withLock {
+            storedHandler = nil
+            storedStopLoadingCount = 0
+            storedDeliveredStreamChunkCount = 0
+        }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -1638,12 +1938,32 @@ private final class MealAnalysisURLProtocol: URLProtocol, @unchecked Sendable {
         do {
             let stub = try handler(request)
             client?.urlProtocol(self, didReceive: stub.response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: stub.data)
-            client?.urlProtocolDidFinishLoading(self)
+            if let chunks = stub.streamedChunks {
+                deliver(chunks, index: 0, delay: stub.streamDelay)
+            } else {
+                client?.urlProtocol(self, didLoad: stub.data)
+                client?.urlProtocolDidFinishLoading(self)
+            }
         } catch {
             client?.urlProtocol(self, didFailWithError: error)
         }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        stateLock.withLock { isStopped = true }
+        Self.lock.withLock { Self.storedStopLoadingCount += 1 }
+    }
+
+    private func deliver(_ chunks: [Data], index: Int, delay: TimeInterval) {
+        guard !stateLock.withLock({ isStopped }) else { return }
+        guard index < chunks.count else {
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        Self.lock.withLock { Self.storedDeliveredStreamChunkCount += 1 }
+        client?.urlProtocol(self, didLoad: chunks[index])
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay) { [weak self] in
+            self?.deliver(chunks, index: index + 1, delay: delay)
+        }
+    }
 }

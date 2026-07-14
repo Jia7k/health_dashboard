@@ -22,6 +22,7 @@ struct AppLaunchDependencies {
         launchArguments: [String],
         liveHealth: () -> any HealthDataProviding = { HealthKitClient() }
     ) -> AppLaunchDependencies {
+        TemporaryMealPhotoFile.scavengeStaleFiles()
         let fixturePhotoMode = launchArguments.contains("-FixtureMealPhoto")
         let fixtureMode = launchArguments.contains("-FixtureDashboard")
             || launchArguments.contains("-FixtureMissingActivity")
