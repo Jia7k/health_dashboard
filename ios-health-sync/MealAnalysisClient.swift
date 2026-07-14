@@ -4,13 +4,19 @@ protocol MealAnalyzing: Sendable {
     func analyze(_ request: MealAnalysisRequest) async throws -> MealEstimate
 }
 
-private enum BoundedMealAnalysisResponseError: Error {
+enum MealAnalysisV1ResponseLimit {
+    // A schema-saturated v1 payload with six-byte JSON escapes is under 2.1 MiB.
+    // Four MiB stays bounded while covering numeric and encoder representation variance.
+    static let maximumBytes = 4 * 1_024 * 1_024
+}
+
+enum BoundedNoRedirectURLSessionLoaderError: Error, Sendable {
     case missingResponse
     case redirectRejected
     case responseTooLarge
 }
 
-private final class BoundedMealAnalysisResponseLoader:
+final class BoundedNoRedirectURLSessionLoader:
     NSObject,
     URLSessionDataDelegate,
     @unchecked Sendable
@@ -75,7 +81,7 @@ private final class BoundedMealAnalysisResponseLoader:
     ) {
         completionHandler(nil)
         complete(
-            .failure(BoundedMealAnalysisResponseError.redirectRejected),
+            .failure(BoundedNoRedirectURLSessionLoaderError.redirectRejected),
             cancellingTask: true
         )
     }
@@ -90,7 +96,7 @@ private final class BoundedMealAnalysisResponseLoader:
         guard expectedLength < 0 || expectedLength <= Int64(maximumResponseBytes) else {
             completionHandler(.cancel)
             complete(
-                .failure(BoundedMealAnalysisResponseError.responseTooLarge),
+                .failure(BoundedNoRedirectURLSessionLoaderError.responseTooLarge),
                 cancellingTask: true
             )
             return
@@ -119,7 +125,7 @@ private final class BoundedMealAnalysisResponseLoader:
         }
         if exceededLimit {
             complete(
-                .failure(BoundedMealAnalysisResponseError.responseTooLarge),
+                .failure(BoundedNoRedirectURLSessionLoaderError.responseTooLarge),
                 cancellingTask: true
             )
         }
@@ -137,7 +143,7 @@ private final class BoundedMealAnalysisResponseLoader:
         let output = lock.withLock { response.map { (body, $0) } }
         guard let output else {
             complete(
-                .failure(BoundedMealAnalysisResponseError.missingResponse),
+                .failure(BoundedNoRedirectURLSessionLoaderError.missingResponse),
                 cancellingTask: false
             )
             return
@@ -187,7 +193,6 @@ private final class BoundedMealAnalysisResponseLoader:
 
 actor URLSessionMealAnalysisClient: MealAnalyzing {
     private static let maximumImageBytes = 2 * 1_024 * 1_024
-    private static let maximumResponseBytes = 256 * 1_024
 
     private let configuration: MealAnalysisConfiguration
     private let sessionConfiguration: URLSessionConfiguration
@@ -226,11 +231,11 @@ actor URLSessionMealAnalysisClient: MealAnalyzing {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await BoundedMealAnalysisResponseLoader(
+            (data, response) = try await BoundedNoRedirectURLSessionLoader(
                 configuration: sessionConfiguration,
-                maximumResponseBytes: Self.maximumResponseBytes
+                maximumResponseBytes: MealAnalysisV1ResponseLimit.maximumBytes
             ).data(for: urlRequest)
-        } catch is BoundedMealAnalysisResponseError {
+        } catch is BoundedNoRedirectURLSessionLoaderError {
             throw MealAnalysisError.invalidResponse
         } catch let error as URLError {
             if error.code == .cancelled, Task.isCancelled {

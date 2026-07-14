@@ -602,12 +602,55 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertEqual(requests.value.first?.url, originalURL)
     }
 
-    func testAnalysisCancelsOversizedChunkedResponseWithoutContentLength() async throws {
-        let maximumResponseBytes = 256 * 1_024
-        let oversizedWhitespace = Data(
-            repeating: 0x20,
-            count: maximumResponseBytes + 1
+    func testAnalysisAcceptsStructurallyMaximalEscapedV1ResponseBelowFourMiB() async throws {
+        let data = maximalEscapedV1EstimateData()
+        let decoded = try StrictMealResponseDecoder().decode(
+            data,
+            expectedRequestId: requestId
         )
+        MealAnalysisURLProtocol.install { request in
+            MealAnalysisURLProtocol.Stub(
+                response: HTTPURLResponse(
+                    url: try XCTUnwrap(request.url),
+                    statusCode: 200,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "application/json"]
+                )!,
+                data: data
+            )
+        }
+        let client = try testClient(
+            keychain: RecordingKeychainStore(token: UUID().uuidString)
+        )
+
+        XCTAssertGreaterThan(data.count, 256 * 1_024)
+        XCTAssertLessThan(data.count, MealAnalysisV1ResponseLimit.maximumBytes)
+        XCTAssertFalse(data.contains(0x01))
+        XCTAssertNotNil(data.range(of: Data(#"\u0001"#.utf8)))
+        XCTAssertEqual(decoded.items.count, 30)
+        XCTAssertEqual(decoded.items.allSatisfy { $0.assumptions.count == 20 }, true)
+
+        let estimate = try await client.analyze(validRequest())
+
+        XCTAssertEqual(estimate.schemaVersion, decoded.schemaVersion)
+        XCTAssertEqual(estimate.requestId, decoded.requestId)
+        XCTAssertEqual(estimate.mealName, decoded.mealName)
+        XCTAssertEqual(estimate.nutrition, decoded.nutrition)
+        XCTAssertEqual(estimate.confidence, decoded.confidence)
+        XCTAssertEqual(estimate.confidenceReasons, decoded.confidenceReasons)
+        XCTAssertEqual(estimate.assumptions, decoded.assumptions)
+        XCTAssertEqual(estimate.clarification, decoded.clarification)
+        XCTAssertEqual(estimate.warnings, decoded.warnings)
+        XCTAssertEqual(estimate.items.map(\.name), decoded.items.map(\.name))
+        XCTAssertEqual(
+            estimate.items.map(\.portionDescription),
+            decoded.items.map(\.portionDescription)
+        )
+        XCTAssertEqual(estimate.items.map(\.nutrition), decoded.items.map(\.nutrition))
+        XCTAssertEqual(estimate.items.map(\.assumptions), decoded.items.map(\.assumptions))
+    }
+
+    func testAnalysisCancelsOversizedChunkedResponseWithoutContentLength() async throws {
         MealAnalysisURLProtocol.install { request in
             MealAnalysisURLProtocol.Stub(
                 response: HTTPURLResponse(
@@ -618,8 +661,8 @@ final class MealAnalysisTests: XCTestCase {
                 )!,
                 data: Data(),
                 streamedChunks: [
-                    validEstimateData(),
-                    oversizedWhitespace,
+                    Data(repeating: 0x20, count: MealAnalysisV1ResponseLimit.maximumBytes),
+                    Data([0x20]),
                     Data("trailing chunk must not be delivered".utf8)
                 ],
                 streamDelay: 0.2
@@ -1454,6 +1497,34 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertEqual(requestCount.value, 1)
     }
 
+    func testConnectionProbeRejectsSameOrigin307WithoutForwarding() async throws {
+        try await assertConnectionProbeRejectsRedirect(
+            statusCode: 307,
+            redirectURL: URL(string: "https://example.test/api/redirected")!
+        )
+    }
+
+    func testConnectionProbeRejectsSameOrigin308WithoutForwarding() async throws {
+        try await assertConnectionProbeRejectsRedirect(
+            statusCode: 308,
+            redirectURL: URL(string: "https://example.test/api/redirected")!
+        )
+    }
+
+    func testConnectionProbeRejectsCrossOrigin307WithoutForwarding() async throws {
+        try await assertConnectionProbeRejectsRedirect(
+            statusCode: 307,
+            redirectURL: URL(string: "https://redirected.example.test/api/meal-estimate")!
+        )
+    }
+
+    func testConnectionProbeRejectsCrossOrigin308WithoutForwarding() async throws {
+        try await assertConnectionProbeRejectsRedirect(
+            statusCode: 308,
+            redirectURL: URL(string: "https://redirected.example.test/api/meal-estimate")!
+        )
+    }
+
     func testConnectionProbeCancelsOversizedChunkedResponseWithoutContentLength() async throws {
         let exactEnvelope = connectionProbeErrorData()
         let oversizedWhitespace = Data(
@@ -1477,6 +1548,9 @@ final class MealAnalysisTests: XCTestCase {
 
         let error = await captureAsyncError {
             try await tester.test(configuration: connectionProbeConfiguration())
+        }
+        try await waitUntil {
+            MealAnalysisURLProtocol.stopLoadingCount >= 1
         }
 
         XCTAssertEqual(error as? AISettingsError, .connectionUnavailable)
@@ -2420,6 +2494,51 @@ private func validEstimateData() -> Data {
     estimateData { _ in }
 }
 
+private func maximalEscapedV1EstimateData() -> Data {
+    let maximum200 = String(repeating: "\u{0001}", count: 200)
+    let maximum500 = String(repeating: "\u{0001}", count: 500)
+    let maximum100 = String(repeating: "\u{0001}", count: 100)
+    let maximumAssumptions = Array(repeating: maximum500, count: 20)
+    let items: [[String: Any]] = (0..<30).map { _ in
+        [
+            "name": maximum200,
+            "portionDescription": maximum500,
+            "calories": ["lower": 333, "best": 333, "upper": 333],
+            "proteinGrams": 20.0,
+            "carbohydrateGrams": 20.0,
+            "fatGrams": 10.0,
+            "fibreGrams": 1.0,
+            "assumptions": maximumAssumptions
+        ]
+    }
+    let clarificationOptions = ["\u{0001}", "\u{0002}", "\u{0003}", "\u{0004}"].map {
+        String(repeating: $0, count: 200)
+    }
+    let object: [String: Any] = [
+        "schemaVersion": 1,
+        "requestId": requestId.uuidString.lowercased(),
+        "mealName": maximum200,
+        "items": items,
+        "totals": [
+            "calories": ["lower": 9_990, "best": 9_990, "upper": 9_990],
+            "proteinGrams": 600.0,
+            "carbohydrateGrams": 600.0,
+            "fatGrams": 300.0,
+            "fibreGrams": 30.0
+        ],
+        "confidence": "medium",
+        "confidenceReasons": Array(repeating: maximum500, count: 20),
+        "assumptions": maximumAssumptions,
+        "clarification": [
+            "question": maximum500,
+            "impactDescription": maximum500,
+            "options": clarificationOptions
+        ],
+        "warnings": Array(repeating: maximum100, count: 20)
+    ]
+    return try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+}
+
 private func estimateData(_ mutate: (inout [String: Any]) -> Void) -> Data {
     var object: [String: Any] = [
         "schemaVersion": 1,
@@ -2598,6 +2717,51 @@ private func connectionProbeConfiguration() -> MealAnalysisConfiguration {
         endpoint: URL(string: "https://example.test/api/meal-estimate")!,
         keychain: RecordingKeychainStore(token: UUID().uuidString)
     )
+}
+
+private func assertConnectionProbeRejectsRedirect(
+    statusCode: Int,
+    redirectURL: URL,
+    file: StaticString = #filePath,
+    line: UInt = #line
+) async throws {
+    let originalURL = URL(string: "https://example.test/api/meal-estimate")!
+    let requestCount = LockedBox(0)
+    MealAnalysisURLProtocol.install { request in
+        requestCount.withValue { $0 += 1 }
+        if request.url == redirectURL {
+            return MealAnalysisURLProtocol.Stub(
+                response: HTTPURLResponse(
+                    url: redirectURL,
+                    statusCode: 415,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "application/json"]
+                )!,
+                data: connectionProbeErrorData()
+            )
+        }
+
+        var redirectedRequest = request
+        redirectedRequest.url = redirectURL
+        return MealAnalysisURLProtocol.Stub(
+            response: HTTPURLResponse(
+                url: originalURL,
+                statusCode: statusCode,
+                httpVersion: nil,
+                headerFields: ["Location": redirectURL.absoluteString]
+            )!,
+            data: Data(),
+            redirectRequest: redirectedRequest
+        )
+    }
+    let tester = URLSessionMealConnectionTester(urlProtocolClass: MealAnalysisURLProtocol.self)
+
+    let error = await captureAsyncError {
+        try await tester.test(configuration: connectionProbeConfiguration())
+    }
+
+    XCTAssertEqual(error as? AISettingsError, .connectionUnavailable, file: file, line: line)
+    XCTAssertEqual(requestCount.value, 1, file: file, line: line)
 }
 
 private func connectionProbeErrorData(
