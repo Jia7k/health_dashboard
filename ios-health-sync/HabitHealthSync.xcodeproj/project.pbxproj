@@ -50,6 +50,7 @@
 		3D2000042C52001200000001 /* AIConsentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D2000082C52001200000001 /* AIConsentView.swift */; };
 		3D2000052C52001200000001 /* AISettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D2000092C52001200000001 /* AISettingsView.swift */; };
 		3D2000062C52001200000001 /* MealCaptureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D20000A2C52001200000001 /* MealCaptureView.swift */; };
+		3D3000012C53001300000001 /* MealReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D3000022C53001300000001 /* MealReviewView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -100,6 +101,7 @@
 		3D2000082C52001200000001 /* AIConsentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIConsentView.swift; sourceTree = "<group>"; };
 		3D2000092C52001200000001 /* AISettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AISettingsView.swift; sourceTree = "<group>"; };
 		3D20000A2C52001200000001 /* MealCaptureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealCaptureView.swift; sourceTree = "<group>"; };
+		3D3000022C53001300000001 /* MealReviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealReviewView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -147,6 +149,7 @@
 				3D2000082C52001200000001 /* AIConsentView.swift */,
 				3D2000092C52001200000001 /* AISettingsView.swift */,
 				3D20000A2C52001200000001 /* MealCaptureView.swift */,
+				3D3000022C53001300000001 /* MealReviewView.swift */,
 				3D1000062C51001100000001 /* KeychainStore.swift */,
 				3D1000072C51001100000001 /* MealAnalysisDomain.swift */,
 				3D1000082C51001100000001 /* MealAnalysisClient.swift */,
@@ -356,6 +359,7 @@
 				3D2000042C52001200000001 /* AIConsentView.swift in Sources */,
 				3D2000052C52001200000001 /* AISettingsView.swift in Sources */,
 				3D2000062C52001200000001 /* MealCaptureView.swift in Sources */,
+				3D3000012C53001300000001 /* MealReviewView.swift in Sources */,
 				3D1000032C51001100000001 /* KeychainStore.swift in Sources */,
 				3D1000042C51001100000001 /* MealAnalysisDomain.swift in Sources */,
 				3D1000052C51001100000001 /* MealAnalysisClient.swift in Sources */,

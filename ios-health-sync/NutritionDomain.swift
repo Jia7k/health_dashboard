@@ -68,7 +68,9 @@ extension MealEstimate {
             status: .confirmed,
             nutrition: nutrition,
             confidence: confidence.rawValue,
-            assumptions: assumptions,
+            assumptions: assumptions
+                + confidenceReasons.map { "Confidence reason: \($0)" }
+                + warnings.map { "Estimate warning: \($0)" },
             clarificationAnswer: clarificationAnswer,
             items: items.map { item in
                 MealItem(

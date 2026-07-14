@@ -2,6 +2,46 @@ import Foundation
 import SwiftData
 
 @Model
+final class PendingMealDraftEntity {
+    @Attribute(.unique) var draftID: String
+    var requestID: String
+    var mealTimestamp: Date
+    var note: String?
+    @Attribute(.externalStorage) var sanitizedJPEG: Data
+    var estimateData: Data?
+    var stateRawValue: String
+    var lastPublicErrorCode: String?
+    var createdAt: Date
+    var updatedAt: Date
+
+    init(draft: PendingMealDraft, estimateData: Data?) {
+        draftID = draft.id.uuidString.lowercased()
+        requestID = draft.requestId.uuidString.lowercased()
+        mealTimestamp = draft.mealTimestamp
+        note = draft.note
+        sanitizedJPEG = draft.sanitizedJPEG
+        self.estimateData = estimateData
+        stateRawValue = draft.state.rawValue
+        lastPublicErrorCode = draft.lastPublicErrorCode
+        createdAt = draft.createdAt
+        updatedAt = draft.updatedAt
+    }
+
+    func update(draft: PendingMealDraft, estimateData: Data?) {
+        draftID = draft.id.uuidString.lowercased()
+        requestID = draft.requestId.uuidString.lowercased()
+        mealTimestamp = draft.mealTimestamp
+        note = draft.note
+        sanitizedJPEG = draft.sanitizedJPEG
+        self.estimateData = estimateData
+        stateRawValue = draft.state.rawValue
+        lastPublicErrorCode = draft.lastPublicErrorCode
+        createdAt = draft.createdAt
+        updatedAt = draft.updatedAt
+    }
+}
+
+@Model
 final class StoredMealItem {
     var id: String
     var position: Int
@@ -181,6 +221,265 @@ enum MealStoreError: Error, Equatable {
     case mealNotFound
     case invalidStoredMeal
     case revisionChanged
+}
+
+protocol ModelContextSaving: AnyObject {
+    @MainActor
+    func save(_ context: ModelContext) throws
+}
+
+final class SwiftDataModelContextSaver: ModelContextSaving {
+    @MainActor
+    func save(_ context: ModelContext) throws {
+        try context.save()
+    }
+}
+
+enum PendingMealDraftStoreError: Error, Equatable {
+    case multipleDrafts
+    case invalidIdentifier
+    case invalidState
+    case invalidTimestamp
+    case invalidNote
+    case invalidJPEG
+    case invalidEstimate
+    case invalidPublicErrorCode
+}
+
+@MainActor
+final class SwiftDataPendingMealDraftStore: PendingMealDraftStoring {
+    private let container: ModelContainer
+    private let context: ModelContext
+    private let saver: any ModelContextSaving
+    private let encoder: JSONEncoder
+    private let decoder: JSONDecoder
+
+    init(
+        container: ModelContainer,
+        saver: any ModelContextSaving = SwiftDataModelContextSaver()
+    ) {
+        self.container = container
+        context = container.mainContext
+        self.saver = saver
+        encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        decoder = JSONDecoder()
+    }
+
+    func load() throws -> PendingMealDraft? {
+        let entities = try context.fetch(FetchDescriptor<PendingMealDraftEntity>())
+        guard entities.count <= 1 else { throw PendingMealDraftStoreError.multipleDrafts }
+        guard let entity = entities.first else { return nil }
+        var draft = try decoded(entity)
+        if draft.state == .uploading {
+            draft.state = .captured
+            draft.lastPublicErrorCode = nil
+            entity.stateRawValue = PendingMealDraftState.captured.rawValue
+            entity.lastPublicErrorCode = nil
+            try saveContext()
+        }
+        return draft
+    }
+
+    func save(_ draft: PendingMealDraft) throws {
+        do {
+            try PendingMealDraftValidator.validate(draft)
+        } catch {
+            throw mappedValidationError(error)
+        }
+        let estimateData: Data?
+        do {
+            estimateData = try draft.estimate.map(encoder.encode)
+        } catch {
+            throw PendingMealDraftStoreError.invalidEstimate
+        }
+
+        let entities = try context.fetch(FetchDescriptor<PendingMealDraftEntity>())
+        guard entities.count <= 1 else { throw PendingMealDraftStoreError.multipleDrafts }
+        if let entity = entities.first {
+            entity.update(draft: draft, estimateData: estimateData)
+        } else {
+            context.insert(PendingMealDraftEntity(draft: draft, estimateData: estimateData))
+        }
+        try saveContext()
+    }
+
+    func delete() throws {
+        let entities = try context.fetch(FetchDescriptor<PendingMealDraftEntity>())
+        guard !entities.isEmpty else { return }
+        for entity in entities {
+            entity.sanitizedJPEG.removeAll(keepingCapacity: false)
+            entity.estimateData = nil
+            context.delete(entity)
+        }
+        try saveContext()
+    }
+
+    private func decoded(_ entity: PendingMealDraftEntity) throws -> PendingMealDraft {
+        guard let id = canonicalUUID(entity.draftID),
+              let requestID = canonicalUUID(entity.requestID) else {
+            throw PendingMealDraftStoreError.invalidIdentifier
+        }
+        guard let state = PendingMealDraftState(rawValue: entity.stateRawValue) else {
+            throw PendingMealDraftStoreError.invalidState
+        }
+
+        let estimate: MealEstimate?
+        do {
+            estimate = try entity.estimateData.map {
+                try decoder.decode(MealEstimate.self, from: $0)
+            }
+        } catch {
+            throw PendingMealDraftStoreError.invalidEstimate
+        }
+        let draft = PendingMealDraft(
+            id: id,
+            requestId: requestID,
+            mealTimestamp: entity.mealTimestamp,
+            note: entity.note,
+            sanitizedJPEG: entity.sanitizedJPEG,
+            estimate: estimate,
+            state: state,
+            lastPublicErrorCode: entity.lastPublicErrorCode,
+            createdAt: entity.createdAt,
+            updatedAt: entity.updatedAt
+        )
+        do {
+            try PendingMealDraftValidator.validate(draft)
+            return draft
+        } catch {
+            throw mappedValidationError(error)
+        }
+    }
+
+    private func canonicalUUID(_ value: String) -> UUID? {
+        guard let id = UUID(uuidString: value), value == id.uuidString.lowercased() else {
+            return nil
+        }
+        return id
+    }
+
+    private func mappedValidationError(_ error: Error) -> PendingMealDraftStoreError {
+        switch error as? PendingMealDraftValidationError {
+        case .invalidTimestamp: .invalidTimestamp
+        case .invalidNote: .invalidNote
+        case .invalidJPEG: .invalidJPEG
+        case .invalidEstimate: .invalidEstimate
+        case .invalidState: .invalidState
+        case .invalidPublicErrorCode: .invalidPublicErrorCode
+        case nil: .invalidEstimate
+        }
+    }
+
+    private func saveContext() throws {
+        do {
+            try saver.save(context)
+        } catch {
+            context.rollback()
+            throw error
+        }
+    }
+}
+
+enum MealDraftConfirmationError: Error, Equatable {
+    case draftNotFound
+    case invalidDraftState
+    case invalidMealTimestamp
+    case storedStateConflict
+}
+
+@MainActor
+final class MealDraftConfirmationService {
+    private let container: ModelContainer
+    private let context: ModelContext
+    private let saver: any ModelContextSaving
+    private let now: () -> Date
+    private let timeZone: () -> TimeZone
+
+    init(
+        container: ModelContainer,
+        saver: any ModelContextSaving = SwiftDataModelContextSaver(),
+        now: @escaping () -> Date = { Date() },
+        timeZone: @escaping () -> TimeZone = { .current }
+    ) {
+        self.container = container
+        context = container.mainContext
+        self.saver = saver
+        self.now = now
+        self.timeZone = timeZone
+    }
+
+    func confirm(
+        draftID: UUID,
+        reviewedEstimate: MealEstimate,
+        mealTimestamp: Date
+    ) throws -> Meal {
+        let mealID = draftID.uuidString
+        let storedMeals = try context.fetch(FetchDescriptor<StoredMeal>())
+        if let existing = storedMeals.first(where: { $0.id == mealID }) {
+            return try existing.domainMeal()
+        }
+
+        let draftIDString = draftID.uuidString.lowercased()
+        let matchingDrafts = try context.fetch(FetchDescriptor<PendingMealDraftEntity>())
+            .filter { $0.draftID == draftIDString }
+        guard matchingDrafts.count <= 1 else {
+            throw MealDraftConfirmationError.storedStateConflict
+        }
+        guard let entity = matchingDrafts.first else {
+            throw MealDraftConfirmationError.draftNotFound
+        }
+        let store = SwiftDataPendingMealDraftStore(container: container)
+        guard let draft = try store.load(), draft.id == draftID else {
+            throw MealDraftConfirmationError.draftNotFound
+        }
+        guard draft.state == .needsReview else {
+            throw MealDraftConfirmationError.invalidDraftState
+        }
+        let timestamp = mealTimestamp.timeIntervalSinceReferenceDate
+        guard timestamp.isFinite else {
+            throw MealDraftConfirmationError.invalidMealTimestamp
+        }
+
+        let estimate = try MealEstimateValidator.recalculated(reviewedEstimate)
+        guard estimate.requestId == draft.requestId else {
+            throw PendingMealDraftStoreError.invalidEstimate
+        }
+        let confirmedAt = now()
+        let meal = estimate.reviewedMeal(
+            id: draft.id,
+            capturedAt: mealTimestamp,
+            mealDate: Self.localDate(mealTimestamp, timeZone: timeZone()),
+            note: draft.note,
+            clarificationAnswer: estimate.clarification?.selectedAnswer,
+            updatedAt: confirmedAt
+        )
+        try meal.validate()
+
+        context.insert(StoredMeal(meal))
+        entity.sanitizedJPEG.removeAll(keepingCapacity: false)
+        entity.estimateData = nil
+        context.delete(entity)
+        do {
+            try saver.save(context)
+        } catch {
+            context.rollback()
+            throw error
+        }
+        return meal
+    }
+
+    private static func localDate(_ date: Date, timeZone: TimeZone) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let components = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(
+            format: "%04d-%02d-%02d",
+            components.year ?? 0,
+            components.month ?? 0,
+            components.day ?? 0
+        )
+    }
 }
 
 @MainActor

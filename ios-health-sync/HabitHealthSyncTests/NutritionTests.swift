@@ -2098,6 +2098,88 @@ final class NutritionTests: XCTestCase {
         XCTAssertEqual(reopenedMeal?.items.map(\.id), meal.items.map(\.id))
         XCTAssertEqual(reopenedMeal?.healthKitSampleIDs, meal.healthKitSampleIDs)
     }
+
+    @MainActor
+    func testV2ToV3MigrationPreservesEveryConfirmedMealValueAndStartsWithoutDraft() throws {
+        let locations = try temporaryStoreLocations()
+        defer { try? FileManager.default.removeItem(at: locations.directory) }
+        var meal = Meal.fixture(
+            id: UUID(uuidString: "00000000-0000-4000-8000-000000000032")!,
+            itemID: UUID(uuidString: "00000000-0000-4000-8000-000000000132")!,
+            revision: 7,
+            best: 777,
+            lower: 650,
+            upper: 920
+        )
+        meal.capturedAt = Date(timeIntervalSince1970: 1_783_999_999)
+        meal.mealDate = "2026-07-09"
+        meal.name = "Exact V2 migration fixture"
+        meal.note = "Every persisted field must survive"
+        meal.source = .aiPhoto
+        meal.status = .healthKitFailed
+        meal.confidence = "low"
+        meal.assumptions = ["portion estimated", "sauce not fully visible"]
+        meal.clarificationAnswer = "Large bowl"
+        meal.lastReconciledRevision = 6
+        meal.healthKitSampleIDs = [
+            UUID(uuidString: "00000000-0000-4000-8000-000000000232")!
+        ]
+        meal.lastHealthKitError = "Synthetic retryable HealthKit failure"
+        meal.updatedAt = Date(timeIntervalSince1970: 1_784_000_100)
+        meal.items[0].amount = 1.25
+        meal.items[0].unit = "estimated bowls"
+        meal.items[0].uncertaintyNote = "Synthetic visual estimate"
+
+        try writeV2Meal(meal, at: locations.store)
+        let migratedContainer = try makeV3Container(url: locations.store)
+
+        XCTAssertEqual(try SwiftDataMealStore(container: migratedContainer).meal(id: meal.id), meal)
+        XCTAssertNil(try SwiftDataPendingMealDraftStore(container: migratedContainer).load())
+    }
+
+    @MainActor
+    func testDraftConfirmationCommitsBeforeHealthKitAndFailureCannotRestoreDraft() async throws {
+        let container = try AppModelContainer.makeInMemory()
+        let mealStore = SwiftDataMealStore(container: container)
+        let draftStore = SwiftDataPendingMealDraftStore(container: container)
+        let draft = nutritionPendingDraftFixture()
+        try draftStore.save(draft)
+        let health = RecordingNutritionHealthProvider(
+            existing: [],
+            saveFailuresBeforePersisting: 1
+        )
+        let coordinator = AppCoordinator(
+            health: FixtureHealthRepository(),
+            store: SwiftDataAppStore(container: container),
+            cache: MemoryDashboardCache(),
+            mealStore: mealStore,
+            nutritionHealth: health,
+            reconciler: MealHealthKitReconciler(health: health, store: mealStore),
+            pendingDraftStore: draftStore,
+            mealDraftConfirmation: MealDraftConfirmationService(container: container),
+            launchArguments: [],
+            now: { Date(timeIntervalSince1970: 1_784_020_000) },
+            selectedDate: { "2026-07-14" },
+            nutritionTimeZone: { TimeZone(identifier: "Asia/Singapore")! }
+        )
+
+        let confirmed = try coordinator.confirmMealDraft(
+            reviewedEstimate: try XCTUnwrap(draft.estimate),
+            mealTimestamp: draft.mealTimestamp
+        )
+
+        XCTAssertNil(try draftStore.load())
+        XCTAssertEqual(try mealStore.meal(id: draft.id)?.status, .confirmed)
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesBest, 500)
+        await waitUntilNutrition {
+            (try? mealStore.meal(id: draft.id)?.status) == .healthKitFailed
+        }
+        XCTAssertEqual(confirmed.id, draft.id)
+        XCTAssertEqual(try mealStore.meal(id: draft.id)?.status, .healthKitFailed)
+        XCTAssertEqual(try mealStore.meal(id: draft.id)?.lastHealthKitError, "Synthetic dietary write failure")
+        XCTAssertNil(try draftStore.load())
+        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesBest, 500)
+    }
 }
 
 private struct FakeNutritionHealthProvider: NutritionHealthProviding {
@@ -2696,10 +2778,66 @@ private extension Meal {
     }
 }
 
+private func nutritionPendingDraftFixture() -> PendingMealDraft {
+    let requestID = UUID(uuidString: "30000000-0000-4000-8000-000000000001")!
+    let first = EstimatedMealItem(
+        id: UUID(uuidString: "30000000-0000-4000-8000-000000000101")!,
+        name: "Rice and chicken",
+        portionDescription: "one estimated plate",
+        nutrition: NutritionValues(
+            caloriesBest: 350, caloriesLower: 300, caloriesUpper: 400,
+            proteinGrams: 20, carbohydrateGrams: 45, fatGrams: 10, fibreGrams: 4
+        ),
+        assumptions: ["Skin partly eaten"]
+    )
+    let second = EstimatedMealItem(
+        id: UUID(uuidString: "30000000-0000-4000-8000-000000000102")!,
+        name: "Cucumber",
+        portionDescription: "one estimated side",
+        nutrition: NutritionValues(
+            caloriesBest: 150, caloriesLower: 100, caloriesUpper: 200,
+            proteinGrams: 5, carbohydrateGrams: 20, fatGrams: 3, fibreGrams: 2
+        ),
+        assumptions: []
+    )
+    let estimate = MealEstimate(
+        schemaVersion: 1,
+        requestId: requestID,
+        mealName: "Chicken rice",
+        items: [first, second],
+        nutrition: NutritionValues(
+            caloriesBest: 500, caloriesLower: 400, caloriesUpper: 600,
+            proteinGrams: 25, carbohydrateGrams: 65, fatGrams: 13, fibreGrams: 6
+        ),
+        confidence: .medium,
+        confidenceReasons: ["Portion is visible"],
+        assumptions: ["Standard preparation"],
+        clarification: MealClarification(
+            question: "How much rice?",
+            impactDescription: "Rice changes calories most.",
+            options: ["Half plate", "Standard plate"],
+            selectedAnswer: "Standard plate"
+        ),
+        warnings: ["Estimated from a single image"]
+    )
+    return PendingMealDraft(
+        id: UUID(uuidString: "30000000-0000-4000-8000-000000000002")!,
+        requestId: requestID,
+        mealTimestamp: Date(timeIntervalSince1970: 1_784_000_000),
+        note: "Less rice",
+        sanitizedJPEG: Data([0xff, 0xd8, 0xff, 0xd9]),
+        estimate: estimate,
+        state: .needsReview,
+        lastPublicErrorCode: nil,
+        createdAt: Date(timeIntervalSince1970: 1_783_999_900),
+        updatedAt: Date(timeIntervalSince1970: 1_784_000_000)
+    )
+}
+
 @MainActor
 private extension SwiftDataMealStore {
     static func inMemory(seed: [Meal] = []) throws -> SwiftDataMealStore {
-        let schema = Schema(versionedSchema: AppSchemaV2.self)
+        let schema = Schema(versionedSchema: AppSchemaV3.self)
         let configuration = ModelConfiguration(
             "HabitHealthSyncLocal",
             schema: schema,
@@ -2758,6 +2896,22 @@ private func writeV1Store(profile: AppProfile, habit: Habit, entry: HabitEntry, 
 @MainActor
 private func makeV2Container(url: URL) throws -> ModelContainer {
     let schema = Schema(versionedSchema: AppSchemaV2.self)
+    let configuration = ModelConfiguration(
+        "HabitHealthSyncLocal",
+        schema: schema,
+        url: url,
+        cloudKitDatabase: .none
+    )
+    return try ModelContainer(
+        for: schema,
+        migrationPlan: AppMigrationPlan.self,
+        configurations: [configuration]
+    )
+}
+
+@MainActor
+private func makeV3Container(url: URL) throws -> ModelContainer {
+    let schema = Schema(versionedSchema: AppSchemaV3.self)
     let configuration = ModelConfiguration(
         "HabitHealthSyncLocal",
         schema: schema,

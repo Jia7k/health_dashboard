@@ -89,6 +89,272 @@ struct MealEstimate: Codable, Equatable, Sendable {
     var warnings: [String]
 }
 
+enum MealAnalysisPublicErrorCode: String, Codable, CaseIterable, Sendable {
+    case consentRequired = "consent_required"
+    case configurationRequired = "configuration_required"
+    case authenticationRequired = "authentication_required"
+    case requestTooLarge = "request_too_large"
+    case rateLimited = "rate_limited"
+    case analysisRefused = "analysis_refused"
+    case timedOut = "timed_out"
+    case unavailable
+    case invalidResponse = "invalid_response"
+    case updateRequired = "update_required"
+}
+
+enum PendingMealDraftState: String, Codable, CaseIterable, Sendable {
+    case captured
+    case uploading
+    case needsReview
+    case failed
+}
+
+struct PendingMealDraft: Codable, Equatable, Sendable {
+    let id: UUID
+    let requestId: UUID
+    var mealTimestamp: Date
+    var note: String?
+    var sanitizedJPEG: Data
+    var estimate: MealEstimate?
+    var state: PendingMealDraftState
+    var lastPublicErrorCode: String?
+    let createdAt: Date
+    var updatedAt: Date
+}
+
+enum MealEstimateValidationError: Error, Equatable, Sendable {
+    case invalidSchemaVersion
+    case invalidMealName
+    case invalidItemCount
+    case duplicateItemID
+    case invalidItemName(Int)
+    case invalidPortion(Int)
+    case invalidCalories(Int)
+    case invalidMacro(Int)
+    case invalidItemAssumptions(Int)
+    case invalidTotals
+    case invalidConfidenceReasons
+    case invalidAssumptions
+    case invalidWarnings
+    case invalidClarification
+}
+
+enum MealEstimateValidator {
+    static func validate(_ estimate: MealEstimate) throws {
+        guard estimate.schemaVersion == 1 else {
+            throw MealEstimateValidationError.invalidSchemaVersion
+        }
+        guard bounded(estimate.mealName, maximum: 200) else {
+            throw MealEstimateValidationError.invalidMealName
+        }
+        guard (1...30).contains(estimate.items.count) else {
+            throw MealEstimateValidationError.invalidItemCount
+        }
+        guard Set(estimate.items.map(\.id)).count == estimate.items.count else {
+            throw MealEstimateValidationError.duplicateItemID
+        }
+
+        for (index, item) in estimate.items.enumerated() {
+            guard bounded(item.name, maximum: 200) else {
+                throw MealEstimateValidationError.invalidItemName(index)
+            }
+            guard bounded(item.portionDescription, maximum: 500) else {
+                throw MealEstimateValidationError.invalidPortion(index)
+            }
+            guard validCalories(item.nutrition, maximum: 5_000) else {
+                throw MealEstimateValidationError.invalidCalories(index)
+            }
+            guard validMacros(item.nutrition) else {
+                throw MealEstimateValidationError.invalidMacro(index)
+            }
+            guard bounded(item.assumptions, maximumItems: 20, maximumLength: 500) else {
+                throw MealEstimateValidationError.invalidItemAssumptions(index)
+            }
+        }
+
+        guard bounded(
+            estimate.confidenceReasons,
+            minimumItems: 1,
+            maximumItems: 20,
+            maximumLength: 500
+        ) else {
+            throw MealEstimateValidationError.invalidConfidenceReasons
+        }
+        guard bounded(estimate.assumptions, maximumItems: 20, maximumLength: 500) else {
+            throw MealEstimateValidationError.invalidAssumptions
+        }
+        guard bounded(estimate.warnings, maximumItems: 20, maximumLength: 100) else {
+            throw MealEstimateValidationError.invalidWarnings
+        }
+        guard validClarification(estimate.clarification) else {
+            throw MealEstimateValidationError.invalidClarification
+        }
+
+        let totals = try totals(for: estimate.items)
+        guard totals == estimate.nutrition else {
+            throw MealEstimateValidationError.invalidTotals
+        }
+    }
+
+    static func recalculated(_ estimate: MealEstimate) throws -> MealEstimate {
+        var estimate = estimate
+        estimate.nutrition = try totals(for: estimate.items)
+        try validate(estimate)
+        return estimate
+    }
+
+    static func totals(for items: [EstimatedMealItem]) throws -> NutritionValues {
+        guard (1...30).contains(items.count) else {
+            throw MealEstimateValidationError.invalidItemCount
+        }
+        var totals = NutritionValues.zero
+        for (index, item) in items.enumerated() {
+            let (best, bestOverflow) = totals.caloriesBest.addingReportingOverflow(
+                item.nutrition.caloriesBest
+            )
+            let (lower, lowerOverflow) = totals.caloriesLower.addingReportingOverflow(
+                item.nutrition.caloriesLower
+            )
+            let (upper, upperOverflow) = totals.caloriesUpper.addingReportingOverflow(
+                item.nutrition.caloriesUpper
+            )
+            guard !bestOverflow, !lowerOverflow, !upperOverflow else {
+                throw MealEstimateValidationError.invalidCalories(index)
+            }
+            totals = NutritionValues(
+                caloriesBest: best,
+                caloriesLower: lower,
+                caloriesUpper: upper,
+                proteinGrams: totals.proteinGrams + item.nutrition.proteinGrams,
+                carbohydrateGrams: totals.carbohydrateGrams + item.nutrition.carbohydrateGrams,
+                fatGrams: totals.fatGrams + item.nutrition.fatGrams,
+                fibreGrams: totals.fibreGrams + item.nutrition.fibreGrams
+            )
+        }
+        guard validCalories(totals, maximum: 10_000), validMacros(totals) else {
+            throw MealEstimateValidationError.invalidTotals
+        }
+        return totals
+    }
+
+    private static func bounded(_ value: String, maximum: Int) -> Bool {
+        let count = value.unicodeScalars.count
+        return count >= 1
+            && count <= maximum
+            && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private static func bounded(
+        _ values: [String],
+        minimumItems: Int = 0,
+        maximumItems: Int,
+        maximumLength: Int
+    ) -> Bool {
+        (minimumItems...maximumItems).contains(values.count)
+            && values.allSatisfy { bounded($0, maximum: maximumLength) }
+    }
+
+    private static func validCalories(_ value: NutritionValues, maximum: Int) -> Bool {
+        value.caloriesLower >= 0
+            && value.caloriesBest >= 1
+            && value.caloriesUpper >= 1
+            && value.caloriesUpper <= maximum
+            && value.caloriesLower <= value.caloriesBest
+            && value.caloriesBest <= value.caloriesUpper
+    }
+
+    private static func validMacros(_ value: NutritionValues) -> Bool {
+        [
+            value.proteinGrams,
+            value.carbohydrateGrams,
+            value.fatGrams,
+            value.fibreGrams
+        ].allSatisfy { $0.isFinite && (0...1_000).contains($0) }
+    }
+
+    private static func validClarification(_ clarification: MealClarification?) -> Bool {
+        guard let clarification else { return true }
+        guard bounded(clarification.question, maximum: 500),
+              bounded(clarification.impactDescription, maximum: 500),
+              (2...4).contains(clarification.options.count),
+              Set(clarification.options).count == clarification.options.count,
+              clarification.options.allSatisfy({ bounded($0, maximum: 200) }) else {
+            return false
+        }
+        guard let selectedAnswer = clarification.selectedAnswer else { return true }
+        return clarification.options.contains(selectedAnswer)
+    }
+}
+
+enum PendingMealDraftValidationError: Error, Equatable, Sendable {
+    case invalidTimestamp
+    case invalidNote
+    case invalidJPEG
+    case invalidEstimate
+    case invalidState
+    case invalidPublicErrorCode
+}
+
+enum PendingMealDraftValidator {
+    static let maximumJPEGBytes = 2 * 1_024 * 1_024
+
+    static func validate(_ draft: PendingMealDraft) throws {
+        let mealTime = draft.mealTimestamp.timeIntervalSinceReferenceDate
+        let created = draft.createdAt.timeIntervalSinceReferenceDate
+        let updated = draft.updatedAt.timeIntervalSinceReferenceDate
+        guard mealTime.isFinite, created.isFinite, updated.isFinite, draft.createdAt <= draft.updatedAt else {
+            throw PendingMealDraftValidationError.invalidTimestamp
+        }
+        if let note = draft.note {
+            guard (1...MealCaptureNote.maximumUnicodeScalars).contains(note.unicodeScalars.count),
+                  !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw PendingMealDraftValidationError.invalidNote
+            }
+        }
+        guard !draft.sanitizedJPEG.isEmpty,
+              draft.sanitizedJPEG.count <= maximumJPEGBytes,
+              draft.sanitizedJPEG.starts(with: [0xff, 0xd8, 0xff]),
+              draft.sanitizedJPEG.suffix(2) == Data([0xff, 0xd9]) else {
+            throw PendingMealDraftValidationError.invalidJPEG
+        }
+
+        if let estimate = draft.estimate {
+            do {
+                try MealEstimateValidator.validate(estimate)
+            } catch {
+                throw PendingMealDraftValidationError.invalidEstimate
+            }
+            guard estimate.requestId == draft.requestId else {
+                throw PendingMealDraftValidationError.invalidEstimate
+            }
+        }
+
+        switch draft.state {
+        case .captured, .uploading:
+            guard draft.estimate == nil, draft.lastPublicErrorCode == nil else {
+                throw PendingMealDraftValidationError.invalidState
+            }
+        case .needsReview:
+            guard draft.estimate != nil, draft.lastPublicErrorCode == nil else {
+                throw PendingMealDraftValidationError.invalidState
+            }
+        case .failed:
+            guard draft.estimate == nil,
+                  let code = draft.lastPublicErrorCode,
+                  MealAnalysisPublicErrorCode(rawValue: code) != nil else {
+                throw PendingMealDraftValidationError.invalidPublicErrorCode
+            }
+        }
+    }
+}
+
+@MainActor
+protocol PendingMealDraftStoring: AnyObject {
+    func load() throws -> PendingMealDraft?
+    func save(_ draft: PendingMealDraft) throws
+    func delete() throws
+}
+
 struct StrictMealResponseDecoder {
     private static let schemaVersion = 1
     private static let envelopeKeys: Set<String> = [
@@ -221,16 +487,13 @@ struct StrictMealResponseDecoder {
             ))
         }
 
-        let nutrition = recalculateNutrition(items)
-        guard validTotals(nutrition) else {
-            throw MealAnalysisError.invalidResponse
-        }
+        let nutrition = try MealEstimateValidator.totals(for: items)
         var warnings = dto.warnings
         if hasMacroEnergyMismatch(nutrition), !warnings.contains("macroEnergyMismatch") {
             warnings.append("macroEnergyMismatch")
         }
 
-        return MealEstimate(
+        let estimate = MealEstimate(
             schemaVersion: dto.schemaVersion,
             requestId: expectedRequestId,
             mealName: dto.mealName,
@@ -249,6 +512,12 @@ struct StrictMealResponseDecoder {
             },
             warnings: warnings
         )
+        do {
+            try MealEstimateValidator.validate(estimate)
+            return estimate
+        } catch {
+            throw MealAnalysisError.invalidResponse
+        }
     }
 
     private func isValidRequestID(_ value: String) -> Bool {
@@ -295,45 +564,6 @@ struct StrictMealResponseDecoder {
             && validMacro(value.carbohydrateGrams)
             && validMacro(value.fatGrams)
             && validMacro(value.fibreGrams)
-    }
-
-    private func validTotals(_ value: NutritionValues) -> Bool {
-        value.caloriesLower >= 0
-            && value.caloriesLower <= 10_000
-            && value.caloriesBest >= 1
-            && value.caloriesBest <= 10_000
-            && value.caloriesUpper >= 1
-            && value.caloriesUpper <= 10_000
-            && value.caloriesLower <= value.caloriesBest
-            && value.caloriesBest <= value.caloriesUpper
-            && validMacro(value.proteinGrams)
-            && validMacro(value.carbohydrateGrams)
-            && validMacro(value.fatGrams)
-            && validMacro(value.fibreGrams)
-    }
-
-    private func recalculateNutrition(_ items: [EstimatedMealItem]) -> NutritionValues {
-        items.reduce(
-            into: NutritionValues(
-                caloriesBest: 0,
-                caloriesLower: 0,
-                caloriesUpper: 0,
-                proteinGrams: 0,
-                carbohydrateGrams: 0,
-                fatGrams: 0,
-                fibreGrams: 0
-            )
-        ) { totals, item in
-            totals = NutritionValues(
-                caloriesBest: totals.caloriesBest + item.nutrition.caloriesBest,
-                caloriesLower: totals.caloriesLower + item.nutrition.caloriesLower,
-                caloriesUpper: totals.caloriesUpper + item.nutrition.caloriesUpper,
-                proteinGrams: totals.proteinGrams + item.nutrition.proteinGrams,
-                carbohydrateGrams: totals.carbohydrateGrams + item.nutrition.carbohydrateGrams,
-                fatGrams: totals.fatGrams + item.nutrition.fatGrams,
-                fibreGrams: totals.fibreGrams + item.nutrition.fibreGrams
-            )
-        }
     }
 
     private func hasMacroEnergyMismatch(_ totals: NutritionValues) -> Bool {

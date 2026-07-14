@@ -151,6 +151,164 @@ final class MealCaptureSmokeTests: XCTestCase {
         )
     }
 
+    func testStructuredReviewShowsEveryEstimateFieldRecalculatesAndConfirmsOnce() {
+        let app = launchFixture(resetAIState: true)
+        openFixturePhoto(in: app)
+        XCTAssertTrue(app.navigationBars["AI photo consent"].waitForExistence(timeout: 5))
+        app.buttons["Allow AI analysis"].tap()
+        let analyze = app.buttons["mealCapture.analyze"]
+        analyze.scrollToVisible(in: app)
+        analyze.tap()
+
+        XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 5))
+        for label in [
+            "Estimated total",
+            "500 kcal",
+            "400-600 kcal estimated range",
+            "Medium confidence",
+            "Portion is visible",
+            "Chicken rice",
+            "one plate",
+            "350 kcal estimated; 300-400 range",
+            "Protein 20 g",
+            "Carbohydrate 45 g",
+            "Fat 10 g",
+            "Fibre 4 g",
+            "Skin partly eaten"
+        ] {
+            let value = app.descendants(matching: .any)[label]
+            value.scrollToVisible(in: app)
+            XCTAssertTrue(value.exists, label)
+        }
+        XCTAssertTrue(app.textFields["mealReview.mealName"].exists)
+        XCTAssertTrue(app.datePickers["mealReview.timestamp"].exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS[c] 'Measured'")
+        ).firstMatch.exists)
+
+        let edit = app.buttons["mealReview.item.0.edit"]
+        edit.scrollToVisible(in: app)
+        edit.tap()
+        XCTAssertTrue(app.navigationBars["Edit"].waitForExistence(timeout: 3))
+        replaceText(in: app.textFields["mealItem.caloriesBest"], with: "400", app: app)
+        app.buttons["Save Item"].tap()
+
+        XCTAssertTrue(app.staticTexts["550 kcal"].waitForExistence(timeout: 3))
+        for label in [
+            "Cucumber",
+            "small side",
+            "150 kcal estimated; 100-200 range",
+            "Protein 5 g",
+            "Carbohydrate 20 g",
+            "Fat 3 g",
+            "Fibre 2 g",
+            "How much rice?",
+            "Rice changes calories most."
+        ] {
+            let value = app.descendants(matching: .any)[label]
+            value.scrollToVisible(in: app)
+            XCTAssertTrue(value.exists, label)
+        }
+        let clarification = app.buttons["Half plate"]
+        clarification.scrollToVisible(in: app)
+        clarification.tap()
+        XCTAssertTrue(app.staticTexts["Selected: Half plate"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["550 kcal"].exists)
+        for label in ["Standard preparation", "Single photo estimate"] {
+            let value = app.descendants(matching: .any)[label]
+            value.scrollToVisible(in: app)
+            XCTAssertTrue(value.exists, label)
+        }
+
+        let confirm = app.buttons["mealReview.confirm"]
+        confirm.scrollToVisible(in: app)
+        XCTAssertTrue(confirm.isEnabled)
+        confirm.tap()
+        XCTAssertFalse(app.navigationBars["Review Estimate"].waitForExistence(timeout: 2))
+
+        app.tabBars.buttons["Today"].tap()
+        let calories = app.staticTexts["fuel.calories"]
+        calories.scrollToVisible(in: app)
+        XCTAssertEqual(calories.label, "550 kcal")
+        XCTAssertFalse(app.buttons["Meal draft waiting for review"].exists)
+    }
+
+    func testInvalidEstimatedItemEditShowsFieldErrorAndBlocksSave() {
+        let app = launchFixture(resetAIState: true)
+        openFixtureReview(in: app)
+
+        let edit = app.buttons["mealReview.item.0.edit"]
+        edit.scrollToVisible(in: app)
+        edit.tap()
+        XCTAssertTrue(app.staticTexts["Estimated item name"].exists)
+        replaceText(in: app.textFields["mealItem.caloriesBest"], with: "-1", app: app)
+
+        XCTAssertTrue(app.staticTexts["mealItem.caloriesBest.error"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["Save Item"].isEnabled)
+        XCTAssertTrue(app.navigationBars["Edit"].buttons["Cancel"].isHittable)
+    }
+
+    func testFailedAnalysisOffersRetryManualEntryAndUsesSameFixtureDraft() {
+        let app = XCUIApplication()
+        app.launchArguments = fixtureArguments(resetAIState: true) + ["-FixtureMealAnalysisFailOnce"]
+        app.launch()
+        openFixturePhoto(in: app)
+        app.buttons["Allow AI analysis"].tap()
+        let analyze = app.buttons["mealCapture.analyze"]
+        analyze.scrollToVisible(in: app)
+        analyze.tap()
+
+        XCTAssertTrue(app.staticTexts["Analysis unavailable"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["mealCapture.retry"].exists)
+        XCTAssertTrue(app.buttons["mealCapture.manualEntry"].exists)
+        app.buttons["mealCapture.retry"].tap()
+        XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 5))
+    }
+
+    func testTodayRestoresPendingReviewCommandAndOpensDraft() {
+        let app = XCUIApplication()
+        app.launchArguments = fixtureArguments(resetAIState: true) + ["-FixturePendingMealDraft"]
+        app.launch()
+
+        let command = app.buttons["Meal draft waiting for review"]
+        command.scrollToVisible(in: app)
+        XCTAssertTrue(command.waitForExistence(timeout: 3))
+        XCTAssertEqual(app.staticTexts["fuel.calories"].label, "0 kcal")
+        command.tap()
+        XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 3))
+    }
+
+    func testClosingOrReplacingPersistedDraftRequiresExplicitChoice() {
+        let app = XCUIApplication()
+        app.launchArguments = fixtureArguments(resetAIState: true) + ["-FixturePendingMealDraft"]
+        app.launch()
+        let pending = app.buttons["Meal draft waiting for review"]
+        pending.scrollToVisible(in: app)
+        pending.tap()
+
+        app.navigationBars["Review Estimate"].buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["Keep Draft"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Discard Draft"].exists)
+        app.buttons["Keep Draft"].tap()
+        XCTAssertFalse(app.navigationBars["Review Estimate"].waitForExistence(timeout: 2))
+
+        app.tabBars.buttons["Meal"].tap()
+        app.buttons["Use test photo"].tap()
+        XCTAssertTrue(app.buttons["Review Draft"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Discard and Replace"].exists)
+    }
+
+    func testTask6ReviewAndPendingDraftVisualQA() throws {
+        try captureTask6VisualQA(suffix: "standard", extraArguments: [])
+        try captureTask6VisualQA(
+            suffix: "ax3",
+            extraArguments: [
+                "-UIPreferredContentSizeCategoryName",
+                "UICTContentSizeCategoryAccessibilityXXXL"
+            ]
+        )
+    }
+
     private static let disclosures = [
         "Your food photo and optional note are sent through your Vercel endpoint to OpenAI.",
         "The narrow request also includes your locale and language, time zone, local meal time, and a random request ID.",
@@ -192,6 +350,16 @@ final class MealCaptureSmokeTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["AI Meal Photos"].waitForExistence(timeout: 3))
     }
 
+    private func openFixtureReview(in app: XCUIApplication) {
+        openFixturePhoto(in: app)
+        XCTAssertTrue(app.navigationBars["AI photo consent"].waitForExistence(timeout: 5))
+        app.buttons["Allow AI analysis"].tap()
+        let analyze = app.buttons["mealCapture.analyze"]
+        analyze.scrollToVisible(in: app)
+        analyze.tap()
+        XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 5))
+    }
+
     private func enter(_ text: String, in field: XCUIElement, app: XCUIApplication) {
         field.scrollToVisible(in: app)
         XCTAssertTrue(field.isHittable)
@@ -199,6 +367,17 @@ final class MealCaptureSmokeTests: XCTestCase {
         field.typeText(text)
         let done = app.buttons["Done"]
         if done.exists { done.tap() }
+    }
+
+    private func replaceText(in field: XCUIElement, with text: String, app: XCUIApplication) {
+        field.scrollToVisible(in: app)
+        XCTAssertTrue(field.isHittable)
+        field.tap()
+        field.press(forDuration: 0.8)
+        if app.menuItems["Select All"].waitForExistence(timeout: 1) {
+            app.menuItems["Select All"].tap()
+        }
+        field.typeText(text)
     }
 
     private func captureVisualQA(suffix: String, extraArguments: [String]) throws {
@@ -249,6 +428,60 @@ final class MealCaptureSmokeTests: XCTestCase {
         app.terminate()
     }
 
+    private func captureTask6VisualQA(suffix: String, extraArguments: [String]) throws {
+        let app = XCUIApplication()
+        app.launchArguments = fixtureArguments(resetAIState: true) + ["-FixturePendingMealDraft"] + extraArguments
+        app.launch()
+        let command = app.buttons["Meal draft waiting for review"]
+        command.scrollToVisible(in: app)
+        XCTAssertTrue(command.waitForExistence(timeout: 3))
+        if suffix == "ax3" {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+                .press(
+                    forDuration: 0.1,
+                    thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.64)),
+                    withVelocity: 100,
+                    thenHoldForDuration: 0.5
+                )
+        }
+        try app.screenshot().pngRepresentation.write(
+            to: URL(fileURLWithPath: "/private/tmp/task6-today-pending-\(suffix).png")
+        )
+        command.tap()
+        XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 3))
+        try app.screenshot().pngRepresentation.write(
+            to: URL(fileURLWithPath: "/private/tmp/task6-review-\(suffix).png")
+        )
+        let edit = app.buttons["mealReview.item.0.edit"]
+        edit.scrollToVisible(in: app)
+        edit.tap()
+        XCTAssertTrue(app.navigationBars["Edit"].waitForExistence(timeout: 3))
+        try app.screenshot().pngRepresentation.write(
+            to: URL(fileURLWithPath: "/private/tmp/task6-item-edit-\(suffix).png")
+        )
+        app.terminate()
+
+        let failed = XCUIApplication()
+        failed.launchArguments = fixtureArguments(resetAIState: true)
+            + ["-FixtureMealAnalysisFailOnce"]
+            + extraArguments
+        failed.launch()
+        openFixturePhoto(in: failed)
+        if failed.navigationBars["AI photo consent"].waitForExistence(timeout: 2) {
+            let allowAnalysis = failed.buttons["Allow AI analysis"]
+            allowAnalysis.scrollToVisible(in: failed)
+            allowAnalysis.tap()
+        }
+        let analyze = failed.buttons["mealCapture.analyze"]
+        analyze.scrollToVisible(in: failed)
+        analyze.tap()
+        XCTAssertTrue(failed.staticTexts["Analysis unavailable"].waitForExistence(timeout: 5))
+        try failed.screenshot().pngRepresentation.write(
+            to: URL(fileURLWithPath: "/private/tmp/task6-failed-retry-\(suffix).png")
+        )
+        failed.terminate()
+    }
+
     private func element(label: String, in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@", label))
@@ -258,7 +491,11 @@ final class MealCaptureSmokeTests: XCTestCase {
 
 private extension XCUIElement {
     func scrollToVisible(in app: XCUIApplication) {
-        for _ in 0..<10 where !isHittable {
+        let visibleFrame = app.frame.insetBy(dx: 0, dy: 64)
+        for _ in 0..<10 {
+            if isHittable || (exists && !frame.isEmpty && visibleFrame.contains(frame)) {
+                return
+            }
             let form = app.collectionViews.firstMatch
             if form.exists {
                 form.swipeUp()

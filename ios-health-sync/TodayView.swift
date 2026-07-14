@@ -3,6 +3,7 @@ import SwiftUI
 struct TodayView: View {
     @ObservedObject var coordinator: AppCoordinator
     let onLogMeal: () -> Void
+    let onReviewMealDraft: () -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -13,6 +14,7 @@ struct TodayView: View {
                     readinessBand
                     metricsBand
                     missionsBand
+                    if coordinator.pendingMealDraft != nil { pendingMealDraftBand }
                     fuelBand
                 }
                 .padding(.bottom, 16)
@@ -246,6 +248,44 @@ struct TodayView: View {
             mealDate: coordinator.currentMealDate,
             onLogMeal: onLogMeal
         )
+    }
+
+    private var pendingMealDraftBand: some View {
+        Button(action: onReviewMealDraft) {
+            HStack(spacing: 12) {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .frame(width: 44, height: 44)
+                    .foregroundStyle(.yellow)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(pendingDraftTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Estimated values remain outside Fuel until confirmation.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color(uiColor: .tertiarySystemBackground))
+        .accessibilityLabel(pendingDraftTitle)
+        .accessibilityHint("Opens the pending estimated meal draft")
+        .accessibilityIdentifier("today.pendingMealDraft")
+    }
+
+    private var pendingDraftTitle: String {
+        coordinator.pendingMealDraft?.state == .needsReview
+            ? "Meal draft waiting for review"
+            : "Meal draft waiting to retry"
     }
 
     private func sectionHeader(_ title: String, systemImage: String, color: Color) -> some View {

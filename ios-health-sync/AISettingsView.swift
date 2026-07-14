@@ -404,6 +404,12 @@ final class AISettingsStore: ObservableObject {
         errorMessage = nil
     }
 
+    func makeAnalyzer() throws -> any MealAnalyzing {
+        guard endpoint != nil else { throw MealAnalysisError.invalidEndpoint }
+        guard hasStoredToken else { throw MealAnalysisError.accessTokenMissing }
+        return try URLSessionMealAnalysisClient(configuration: configuration)
+    }
+
     static func reset(preferences: any AISettingsPreferences) {
         preferences.removeObject(forKey: endpointKey)
     }

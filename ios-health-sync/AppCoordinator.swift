@@ -14,6 +14,7 @@ final class AppCoordinator: ObservableObject {
         goal: nil
     )
     @Published private(set) var nutritionErrorMessage: String?
+    @Published private(set) var pendingMealDraft: PendingMealDraft?
 
     private let health: any HealthDataProviding
     private let store: any AppStoring
@@ -21,6 +22,8 @@ final class AppCoordinator: ObservableObject {
     private let mealStore: (any MealStoring)?
     private let nutritionHealth: (any NutritionHealthProviding)?
     private let reconciler: MealHealthKitReconciler?
+    private let pendingDraftStore: (any PendingMealDraftStoring)?
+    private let mealDraftConfirmation: MealDraftConfirmationService?
     private let fixtureMode: Bool
     private let now: () -> Date
     private let selectedDate: () -> String
@@ -43,6 +46,8 @@ final class AppCoordinator: ObservableObject {
         mealStore: (any MealStoring)? = nil,
         nutritionHealth: (any NutritionHealthProviding)? = nil,
         reconciler: MealHealthKitReconciler? = nil,
+        pendingDraftStore: (any PendingMealDraftStoring)? = nil,
+        mealDraftConfirmation: MealDraftConfirmationService? = nil,
         launchArguments: [String] = ProcessInfo.processInfo.arguments,
         now: @escaping () -> Date = { Date() },
         selectedDate: @escaping () -> String = { AppCoordinator.localDate() },
@@ -70,6 +75,8 @@ final class AppCoordinator: ObservableObject {
         self.mealStore = mealStore
         self.nutritionHealth = nutritionHealth
         self.reconciler = reconciler
+        self.pendingDraftStore = pendingDraftStore
+        self.mealDraftConfirmation = mealDraftConfirmation
         self.now = now
         self.nutritionTimeZone = nutritionTimeZone
         if fixtureMode {
@@ -77,6 +84,7 @@ final class AppCoordinator: ObservableObject {
         } else {
             self.selectedDate = selectedDate
         }
+        reloadPendingMealDraft()
     }
 
     func refresh() async {
@@ -175,6 +183,42 @@ final class AppCoordinator: ObservableObject {
         try mealStore.save(meal)
         reloadLocalNutrition()
         reconcileMeal(id: meal.id)
+    }
+
+    func reloadPendingMealDraft() {
+        guard let pendingDraftStore else {
+            pendingMealDraft = nil
+            return
+        }
+        do {
+            pendingMealDraft = try pendingDraftStore.load()
+        } catch {
+            try? pendingDraftStore.delete()
+            pendingMealDraft = nil
+            nutritionErrorMessage = "A damaged meal draft was discarded."
+        }
+    }
+
+    @discardableResult
+    func confirmMealDraft(
+        reviewedEstimate: MealEstimate,
+        mealTimestamp: Date
+    ) throws -> Meal {
+        guard let draft = pendingMealDraft,
+              let mealDraftConfirmation,
+              reconciler != nil else {
+            throw NutritionCoordinatorError.dependenciesUnavailable
+        }
+        let meal = try mealDraftConfirmation.confirm(
+            draftID: draft.id,
+            reviewedEstimate: reviewedEstimate,
+            mealTimestamp: mealTimestamp
+        )
+        pendingMealDraft = nil
+        invalidateNutritionRead()
+        reloadLocalNutrition()
+        reconcileMeal(id: meal.id)
+        return meal
     }
 
     func retryHealthSync(mealID: UUID) {

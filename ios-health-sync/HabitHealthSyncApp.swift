@@ -1,6 +1,109 @@
 import SwiftUI
 import SwiftData
 
+private actor FixtureMealAnalyzer: MealAnalyzing {
+    private var failsNextRequest: Bool
+
+    init(failFirstRequest: Bool) {
+        failsNextRequest = failFirstRequest
+    }
+
+    func analyze(_ request: MealAnalysisRequest) async throws -> MealEstimate {
+        if failsNextRequest {
+            failsNextRequest = false
+            throw MealAnalysisError.unavailable
+        }
+        return Self.estimate(requestID: request.requestId)
+    }
+
+    nonisolated static var mealTimestamp: Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Singapore")!
+        return calendar.date(from: DateComponents(
+            year: 2026,
+            month: 7,
+            day: 13,
+            hour: 12,
+            minute: 30
+        ))!
+    }
+
+    nonisolated static func estimate(requestID: UUID) -> MealEstimate {
+        let first = EstimatedMealItem(
+            id: UUID(uuidString: "40000000-0000-4000-8000-000000000101")!,
+            name: "Chicken rice",
+            portionDescription: "one plate",
+            nutrition: NutritionValues(
+                caloriesBest: 350,
+                caloriesLower: 300,
+                caloriesUpper: 400,
+                proteinGrams: 20,
+                carbohydrateGrams: 45,
+                fatGrams: 10,
+                fibreGrams: 4
+            ),
+            assumptions: ["Skin partly eaten"]
+        )
+        let second = EstimatedMealItem(
+            id: UUID(uuidString: "40000000-0000-4000-8000-000000000102")!,
+            name: "Cucumber",
+            portionDescription: "small side",
+            nutrition: NutritionValues(
+                caloriesBest: 150,
+                caloriesLower: 100,
+                caloriesUpper: 200,
+                proteinGrams: 5,
+                carbohydrateGrams: 20,
+                fatGrams: 3,
+                fibreGrams: 2
+            ),
+            assumptions: []
+        )
+        return MealEstimate(
+            schemaVersion: 1,
+            requestId: requestID,
+            mealName: "Chicken rice",
+            items: [first, second],
+            nutrition: NutritionValues(
+                caloriesBest: 500,
+                caloriesLower: 400,
+                caloriesUpper: 600,
+                proteinGrams: 25,
+                carbohydrateGrams: 65,
+                fatGrams: 13,
+                fibreGrams: 6
+            ),
+            confidence: .medium,
+            confidenceReasons: ["Portion is visible"],
+            assumptions: ["Standard preparation"],
+            clarification: MealClarification(
+                question: "How much rice?",
+                impactDescription: "Rice changes calories most.",
+                options: ["Half plate", "Standard plate"],
+                selectedAnswer: nil
+            ),
+            warnings: ["Single photo estimate"]
+        )
+    }
+
+    nonisolated static func pendingDraft(jpeg: Data) -> PendingMealDraft {
+        let draftID = UUID(uuidString: "40000000-0000-4000-8000-000000000001")!
+        let requestID = UUID(uuidString: "40000000-0000-4000-8000-000000000002")!
+        return PendingMealDraft(
+            id: draftID,
+            requestId: requestID,
+            mealTimestamp: mealTimestamp,
+            note: "Less rice",
+            sanitizedJPEG: jpeg,
+            estimate: estimate(requestID: requestID),
+            state: .needsReview,
+            lastPublicErrorCode: nil,
+            createdAt: mealTimestamp.addingTimeInterval(-60),
+            updatedAt: mealTimestamp
+        )
+    }
+}
+
 @MainActor
 struct AppLaunchDependencies {
     private static let fixtureAIPreferencesSuite = "com.local.HabitHealthSync.fixture.ai"
@@ -11,12 +114,15 @@ struct AppLaunchDependencies {
     let nutritionHealth: any NutritionHealthProviding
     let store: any AppStoring
     let mealStore: any MealStoring
+    let pendingDraftStore: any PendingMealDraftStoring
+    let mealDraftConfirmation: MealDraftConfirmationService
     let reconciler: MealHealthKitReconciler
     let cache: any DashboardCaching
     let photoPreprocessor: any PhotoPreprocessing
     let consentStore: AIConsentStore
     let aiSettings: AISettingsStore
     let fixtureMealPhoto: Data?
+    let fixtureMealAnalyzer: (any MealAnalyzing)?
 
     static func make(
         launchArguments: [String],
@@ -57,8 +163,15 @@ struct AppLaunchDependencies {
                     nutritionMode = .standard
                 }
                 let mealStore = SwiftDataMealStore(container: container)
+                let pendingDraftStore = SwiftDataPendingMealDraftStore(container: container)
                 if launchArguments.contains("-FixtureNutritionMeal") {
                     try mealStore.save(FixtureNutritionMeal.visualQA())
+                }
+                if launchArguments.contains("-FixturePendingMealDraft"),
+                   let fixtureMealPhoto {
+                    try pendingDraftStore.save(
+                        FixtureMealAnalyzer.pendingDraft(jpeg: fixtureMealPhoto)
+                    )
                 }
                 let nutritionHealth = FixtureNutritionHealthProvider(mode: nutritionMode)
                 return AppLaunchDependencies(
@@ -67,6 +180,8 @@ struct AppLaunchDependencies {
                     nutritionHealth: nutritionHealth,
                     store: SwiftDataAppStore(container: container),
                     mealStore: mealStore,
+                    pendingDraftStore: pendingDraftStore,
+                    mealDraftConfirmation: MealDraftConfirmationService(container: container),
                     reconciler: MealHealthKitReconciler(
                         health: nutritionHealth,
                         store: mealStore
@@ -75,7 +190,12 @@ struct AppLaunchDependencies {
                     photoPreprocessor: PhotoPreprocessor(),
                     consentStore: aiDependencies.consent,
                     aiSettings: aiDependencies.settings,
-                    fixtureMealPhoto: fixtureMealPhoto
+                    fixtureMealPhoto: fixtureMealPhoto,
+                    fixtureMealAnalyzer: fixturePhotoMode
+                        ? FixtureMealAnalyzer(
+                            failFirstRequest: launchArguments.contains("-FixtureMealAnalysisFailOnce")
+                        )
+                        : nil
                 )
             } catch {
                 fatalError("Unable to create the fixture app data store: \(error)")
@@ -88,12 +208,15 @@ struct AppLaunchDependencies {
             fatalError("The live Health provider must also provide nutrition data.")
         }
         let mealStore = SwiftDataMealStore(container: container)
+        let pendingDraftStore = SwiftDataPendingMealDraftStore(container: container)
         return AppLaunchDependencies(
             container: container,
             health: liveHealth,
             nutritionHealth: nutritionHealth,
             store: SwiftDataAppStore(container: container),
             mealStore: mealStore,
+            pendingDraftStore: pendingDraftStore,
+            mealDraftConfirmation: MealDraftConfirmationService(container: container),
             reconciler: MealHealthKitReconciler(
                 health: nutritionHealth,
                 store: mealStore
@@ -102,7 +225,8 @@ struct AppLaunchDependencies {
             photoPreprocessor: PhotoPreprocessor(),
             consentStore: aiDependencies.consent,
             aiSettings: aiDependencies.settings,
-            fixtureMealPhoto: nil
+            fixtureMealPhoto: nil,
+            fixtureMealAnalyzer: nil
         )
     }
 
@@ -162,6 +286,7 @@ struct HabitHealthSyncApp: App {
     @StateObject private var coordinator: AppCoordinator
     @StateObject private var consentStore: AIConsentStore
     @StateObject private var aiSettings: AISettingsStore
+    @StateObject private var mealDraftWorkflow: MealDraftWorkflow
 
     init() {
         let launchArguments = ProcessInfo.processInfo.arguments
@@ -169,19 +294,45 @@ struct HabitHealthSyncApp: App {
         container = dependencies.container
         photoPreprocessor = dependencies.photoPreprocessor
         fixtureMealPhoto = dependencies.fixtureMealPhoto
-        _coordinator = StateObject(wrappedValue: AppCoordinator(
+        let coordinator = AppCoordinator(
             health: dependencies.health,
             store: dependencies.store,
             cache: dependencies.cache,
             mealStore: dependencies.mealStore,
             nutritionHealth: dependencies.nutritionHealth,
             reconciler: dependencies.reconciler,
+            pendingDraftStore: dependencies.pendingDraftStore,
+            mealDraftConfirmation: dependencies.mealDraftConfirmation,
             launchArguments: dependencies.fixtureMealPhoto == nil
                 ? launchArguments
                 : launchArguments + ["-FixtureDashboard"]
-        ))
+        )
+        let settings = dependencies.aiSettings
+        let analyzer = dependencies.fixtureMealAnalyzer
+        let workflow = MealDraftWorkflow(
+            store: dependencies.pendingDraftStore,
+            consent: dependencies.consentStore,
+            analyzerFactory: {
+                if let analyzer { return analyzer }
+                return try settings.makeAnalyzer()
+            },
+            now: analyzer == nil
+                ? { Date() }
+                : { FixtureMealAnalyzer.mealTimestamp },
+            localeIdentifier: analyzer == nil
+                ? { Locale.current.identifier }
+                : { "en-SG" },
+            timeZoneIdentifier: analyzer == nil
+                ? { TimeZone.current.identifier }
+                : { "Asia/Singapore" },
+            onDraftChange: { [weak coordinator] in
+                coordinator?.reloadPendingMealDraft()
+            }
+        )
+        _coordinator = StateObject(wrappedValue: coordinator)
         _consentStore = StateObject(wrappedValue: dependencies.consentStore)
-        _aiSettings = StateObject(wrappedValue: dependencies.aiSettings)
+        _aiSettings = StateObject(wrappedValue: settings)
+        _mealDraftWorkflow = StateObject(wrappedValue: workflow)
     }
 
     var body: some Scene {
@@ -191,6 +342,7 @@ struct HabitHealthSyncApp: App {
                 photoPreprocessor: photoPreprocessor,
                 consentStore: consentStore,
                 aiSettings: aiSettings,
+                mealDraftWorkflow: mealDraftWorkflow,
                 fixtureMealPhoto: fixtureMealPhoto
             )
         }

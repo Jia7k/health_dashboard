@@ -1,6 +1,7 @@
 import CoreGraphics
 import Darwin
 import ImageIO
+import SwiftData
 import UniformTypeIdentifiers
 import XCTest
 @testable import HabitHealthSync
@@ -1323,10 +1324,407 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertNil(settings.errorMessage)
         XCTAssertFalse(settings.isTestingConnection)
     }
+
+    @MainActor
+    func testPendingDraftStoreRestoresEveryStateAndNormalizesInterruptedUpload() throws {
+        let container = try AppModelContainer.makeInMemory()
+        let store = SwiftDataPendingMealDraftStore(container: container)
+
+        for state in PendingMealDraftState.allCases {
+            let draft = try pendingDraft(state: state)
+            try store.save(draft)
+
+            let restored = try SwiftDataPendingMealDraftStore(container: container).load()
+            XCTAssertEqual(restored?.id, draft.id)
+            XCTAssertEqual(restored?.requestId, draft.requestId)
+            XCTAssertEqual(restored?.sanitizedJPEG, jpegData)
+            XCTAssertEqual(
+                restored?.state,
+                state == .uploading ? .captured : state
+            )
+        }
+    }
+
+    @MainActor
+    func testPendingDraftReplaceDeleteAndFailedSaveAreAtomic() throws {
+        let container = try AppModelContainer.makeInMemory()
+        let saver = ToggleModelContextSaver()
+        let store = SwiftDataPendingMealDraftStore(container: container, saver: saver)
+        let first = try pendingDraft(state: .captured)
+        var replacement = try pendingDraft(state: .failed)
+        replacement = replacement.replacingIdentity(id: UUID(), requestId: UUID())
+
+        try store.save(first)
+        try store.save(replacement)
+        XCTAssertEqual(try store.load()?.id, replacement.id)
+        XCTAssertEqual(try container.mainContext.fetch(FetchDescriptor<PendingMealDraftEntity>()).count, 1)
+
+        saver.shouldFail = true
+        let failedReplacement = try pendingDraft(state: .captured)
+            .replacingIdentity(id: UUID(), requestId: UUID())
+        XCTAssertThrowsError(try store.save(failedReplacement))
+        XCTAssertEqual(try store.load()?.id, replacement.id)
+        XCTAssertEqual(try container.mainContext.fetch(FetchDescriptor<PendingMealDraftEntity>()).count, 1)
+
+        saver.shouldFail = false
+        try store.delete()
+        XCTAssertNil(try store.load())
+        XCTAssertTrue(try container.mainContext.fetch(FetchDescriptor<PendingMealDraftEntity>()).isEmpty)
+    }
+
+    @MainActor
+    func testCorruptPersistedDraftsFailClosedAndAreNeverAnalyzed() async throws {
+        let container = try AppModelContainer.makeInMemory()
+        let store = SwiftDataPendingMealDraftStore(container: container)
+        try store.save(try pendingDraft(state: .captured))
+        let entity = try XCTUnwrap(
+            container.mainContext.fetch(FetchDescriptor<PendingMealDraftEntity>()).first
+        )
+        entity.stateRawValue = "raw upstream response body"
+        entity.note = String(repeating: "x", count: 501)
+        entity.sanitizedJPEG = Data([0x00, 0x01])
+        try container.mainContext.save()
+
+        XCTAssertEqual(
+            captureError { try store.load() } as? PendingMealDraftStoreError,
+            .invalidState
+        )
+
+        let preferences = MemoryAISettingsPreferences()
+        let consent = AIConsentStore(preferences: preferences, now: { fixedNow })
+        consent.accept()
+        let analyzer = RecordingDraftAnalyzer(outcomes: [.success])
+        let workflow = MealDraftWorkflow(
+            store: store,
+            consent: consent,
+            analyzerFactory: { analyzer },
+            now: { fixedNow },
+            localeIdentifier: { "en-SG" },
+            timeZoneIdentifier: { "Asia/Singapore" }
+        )
+
+        XCTAssertNil(workflow.draft)
+        XCTAssertTrue(try container.mainContext.fetch(FetchDescriptor<PendingMealDraftEntity>()).isEmpty)
+        let corruptDraftRequestCount = await analyzer.requestCount
+        XCTAssertEqual(corruptDraftRequestCount, 0)
+    }
+
+    @MainActor
+    func testDraftValidationRejectsUUIDEstimateNoteImageAndPrivateErrorCorruption() throws {
+        let container = try AppModelContainer.makeInMemory()
+        let store = SwiftDataPendingMealDraftStore(container: container)
+
+        let mutations: [(PendingMealDraftEntity) -> Void] = [
+            { $0.requestID = "not-a-uuid" },
+            { $0.note = String(repeating: "n", count: 501) },
+            { $0.sanitizedJPEG = Data(repeating: 0xff, count: 2 * 1_024 * 1_024 + 1) },
+            { $0.lastPublicErrorCode = "server said user@example.test" },
+            { $0.estimateData = Data("not-json".utf8) }
+        ]
+
+        for (index, mutate) in mutations.enumerated() {
+            try store.delete()
+            try store.save(try pendingDraft(state: .needsReview))
+            let entity = try XCTUnwrap(
+                container.mainContext.fetch(FetchDescriptor<PendingMealDraftEntity>()).first
+            )
+            mutate(entity)
+            try container.mainContext.save()
+            XCTAssertNotNil(captureError { try store.load() }, "mutation \(index)")
+        }
+    }
+
+    @MainActor
+    func testDraftConfirmationUsesOneSaveIsIdempotentAndRollsBackOnFailure() throws {
+        let container = try AppModelContainer.makeInMemory()
+        let saver = ToggleModelContextSaver()
+        let draftStore = SwiftDataPendingMealDraftStore(container: container, saver: saver)
+        let draft = try pendingDraft(state: .needsReview)
+        try draftStore.save(draft)
+        saver.resetCount()
+        let service = MealDraftConfirmationService(
+            container: container,
+            saver: saver,
+            now: { fixedNow },
+            timeZone: { TimeZone(identifier: "Asia/Singapore")! }
+        )
+        let estimate = try XCTUnwrap(draft.estimate)
+
+        let confirmed = try service.confirm(
+            draftID: draft.id,
+            reviewedEstimate: estimate,
+            mealTimestamp: draft.mealTimestamp
+        )
+
+        XCTAssertEqual(saver.saveCount, 1)
+        XCTAssertEqual(confirmed.id, draft.id)
+        XCTAssertEqual(confirmed.source, .aiPhoto)
+        XCTAssertEqual(confirmed.status, .confirmed)
+        XCTAssertNil(try draftStore.load())
+        XCTAssertEqual(try SwiftDataMealStore(container: container).allMeals(), [confirmed])
+
+        let repeated = try service.confirm(
+            draftID: draft.id,
+            reviewedEstimate: estimate,
+            mealTimestamp: draft.mealTimestamp
+        )
+        XCTAssertEqual(repeated, confirmed)
+        XCTAssertEqual(saver.saveCount, 1)
+        XCTAssertEqual(try SwiftDataMealStore(container: container).allMeals().count, 1)
+
+        let rollbackDraft = try pendingDraft(state: .needsReview)
+            .replacingIdentity(id: UUID(), requestId: UUID())
+        try draftStore.save(rollbackDraft)
+        saver.shouldFail = true
+        XCTAssertThrowsError(try service.confirm(
+            draftID: rollbackDraft.id,
+            reviewedEstimate: try XCTUnwrap(rollbackDraft.estimate),
+            mealTimestamp: rollbackDraft.mealTimestamp
+        ))
+        XCTAssertEqual(try draftStore.load()?.id, rollbackDraft.id)
+        XCTAssertNil(try SwiftDataMealStore(container: container).meal(id: rollbackDraft.id))
+    }
+
+    @MainActor
+    func testInvalidReviewedEstimateCannotPartiallyConfirmOrDeleteDraft() throws {
+        let container = try AppModelContainer.makeInMemory()
+        let draftStore = SwiftDataPendingMealDraftStore(container: container)
+        let draft = try pendingDraft(state: .needsReview)
+        try draftStore.save(draft)
+        let service = MealDraftConfirmationService(container: container)
+        var invalid = try XCTUnwrap(draft.estimate)
+        invalid.items[0].nutrition.caloriesBest = -1
+
+        XCTAssertThrowsError(try service.confirm(
+            draftID: draft.id,
+            reviewedEstimate: invalid,
+            mealTimestamp: draft.mealTimestamp
+        ))
+        XCTAssertEqual(try draftStore.load()?.id, draft.id)
+        XCTAssertTrue(try SwiftDataMealStore(container: container).allMeals().isEmpty)
+    }
+
+    @MainActor
+    func testWorkflowUsesStableRequestAcrossRetryAndPersistsOnlyCuratedFailureCode() async throws {
+        let store = MemoryPendingMealDraftStore()
+        let consent = acceptedConsentStore()
+        let analyzer = RecordingDraftAnalyzer(outcomes: [.rawFailure, .success])
+        let workflow = MealDraftWorkflow(
+            store: store,
+            consent: consent,
+            analyzerFactory: { analyzer },
+            now: { fixedNow },
+            localeIdentifier: { "en-SG" },
+            timeZoneIdentifier: { "Asia/Singapore" }
+        )
+
+        try workflow.submit(
+            sanitizedJPEG: jpegData,
+            note: "Less rice",
+            mealTimestamp: fixedMealTime
+        )
+        await workflow.waitForCurrentAnalysis()
+        let failed = try XCTUnwrap(workflow.draft)
+        XCTAssertEqual(failed.state, .failed)
+        XCTAssertEqual(failed.lastPublicErrorCode, MealAnalysisPublicErrorCode.unavailable.rawValue)
+        XCTAssertFalse(failed.lastPublicErrorCode?.contains("Synthetic private body") == true)
+
+        try workflow.retry()
+        await workflow.waitForCurrentAnalysis()
+        let reviewed = try XCTUnwrap(workflow.draft)
+        let requests = await analyzer.requests
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests.map(\.requestId), [failed.requestId, failed.requestId])
+        XCTAssertEqual(requests.map(\.jpegData), [jpegData, jpegData])
+        XCTAssertEqual(requests.map(\.note), ["Less rice", "Less rice"])
+        XCTAssertEqual(requests.map(\.locale), ["en-SG", "en-SG"])
+        XCTAssertEqual(requests.map(\.timeZone), ["Asia/Singapore", "Asia/Singapore"])
+        XCTAssertEqual(requests.map(\.mealTimestamp), [fixedMealTime, fixedMealTime])
+        XCTAssertEqual(reviewed.state, .needsReview)
+        XCTAssertEqual(reviewed.requestId, failed.requestId)
+    }
+
+    @MainActor
+    func testWorkflowRechecksConsentBeforeRetryAndConfigurationBeforeAnyAnalyzerCall() async throws {
+        let store = MemoryPendingMealDraftStore()
+        let consent = acceptedConsentStore()
+        let analyzer = RecordingDraftAnalyzer(outcomes: [.unavailable, .success])
+        let workflow = MealDraftWorkflow(
+            store: store,
+            consent: consent,
+            analyzerFactory: { analyzer },
+            now: { fixedNow },
+            localeIdentifier: { "en-SG" },
+            timeZoneIdentifier: { "Asia/Singapore" }
+        )
+        try workflow.submit(sanitizedJPEG: jpegData, note: nil, mealTimestamp: fixedMealTime)
+        await workflow.waitForCurrentAnalysis()
+        consent.revoke()
+
+        XCTAssertEqual(captureError { try workflow.retry() } as? MealDraftWorkflowError, .consentRequired)
+        XCTAssertEqual(workflow.draft?.state, .failed)
+        XCTAssertEqual(
+            workflow.draft?.lastPublicErrorCode,
+            MealAnalysisPublicErrorCode.consentRequired.rawValue
+        )
+        let revokedRequestCount = await analyzer.requestCount
+        XCTAssertEqual(revokedRequestCount, 1)
+
+        let configuredStore = MemoryPendingMealDraftStore()
+        let configuredConsent = acceptedConsentStore()
+        let unavailableWorkflow = MealDraftWorkflow(
+            store: configuredStore,
+            consent: configuredConsent,
+            analyzerFactory: { throw MealAnalysisError.accessTokenMissing },
+            now: { fixedNow },
+            localeIdentifier: { "en-SG" },
+            timeZoneIdentifier: { "Asia/Singapore" }
+        )
+        try unavailableWorkflow.submit(
+            sanitizedJPEG: jpegData,
+            note: nil,
+            mealTimestamp: fixedMealTime
+        )
+        await unavailableWorkflow.waitForCurrentAnalysis()
+        XCTAssertEqual(unavailableWorkflow.draft?.state, .failed)
+        XCTAssertEqual(
+            unavailableWorkflow.draft?.lastPublicErrorCode,
+            MealAnalysisPublicErrorCode.configurationRequired.rawValue
+        )
+        let unconfiguredRequestCount = await analyzer.requestCount
+        XCTAssertEqual(unconfiguredRequestCount, 1)
+    }
+
+    @MainActor
+    func testWorkflowRejectsConcurrentAttemptAndStaleCompletionCannotReplaceNewerDraft() async throws {
+        let store = MemoryPendingMealDraftStore()
+        let consent = acceptedConsentStore()
+        let analyzer = StaleCompletionDraftAnalyzer()
+        let workflow = MealDraftWorkflow(
+            store: store,
+            consent: consent,
+            analyzerFactory: { analyzer },
+            now: { fixedNow },
+            localeIdentifier: { "en-SG" },
+            timeZoneIdentifier: { "Asia/Singapore" }
+        )
+
+        try workflow.submit(sanitizedJPEG: jpegData, note: "first", mealTimestamp: fixedMealTime)
+        await analyzer.waitForFirstRequest()
+        XCTAssertEqual(
+            captureError { try workflow.retry() } as? MealDraftWorkflowError,
+            .analysisAlreadyRunning
+        )
+
+        let discardTask = Task { try await workflow.discardDraft() }
+        await analyzer.completeFirstRequest()
+        try await discardTask.value
+        XCTAssertNil(workflow.draft)
+        try workflow.submit(
+            sanitizedJPEG: jpegData,
+            note: "second",
+            mealTimestamp: fixedMealTime.addingTimeInterval(60)
+        )
+        await workflow.waitForCurrentAnalysis()
+        let secondRequestID = try XCTUnwrap(workflow.draft?.requestId)
+
+        XCTAssertEqual(workflow.draft?.requestId, secondRequestID)
+        XCTAssertEqual(workflow.draft?.note, "second")
+        XCTAssertEqual(workflow.draft?.state, .needsReview)
+        let finalRequestCount = await analyzer.requestCount
+        let maximumConcurrentRequests = await analyzer.maximumConcurrentRequests
+        XCTAssertEqual(finalRequestCount, 2)
+        XCTAssertEqual(maximumConcurrentRequests, 1)
+    }
+
+    @MainActor
+    func testPendingAndFailedDraftsContributeNothingToFuel() throws {
+        let pending = Meal(
+            id: UUID(), capturedAt: fixedNow, mealDate: "2026-07-10",
+            name: "Pending estimate", note: nil, source: .aiPhoto, status: .pending,
+            nutrition: NutritionValues(
+                caloriesBest: 900, caloriesLower: 800, caloriesUpper: 1_000,
+                proteinGrams: 20, carbohydrateGrams: 100, fatGrams: 30, fibreGrams: 8
+            ),
+            confidence: "low", assumptions: [], clarificationAnswer: nil,
+            items: [MealItem(
+                id: UUID(), name: "Estimate", amount: 1, unit: "estimated serving",
+                nutrition: NutritionValues(
+                    caloriesBest: 900, caloriesLower: 800, caloriesUpper: 1_000,
+                    proteinGrams: 20, carbohydrateGrams: 100, fatGrams: 30, fibreGrams: 8
+                ), uncertaintyNote: nil
+            )],
+            revision: 1, lastReconciledRevision: nil, healthKitSampleIDs: [],
+            lastHealthKitError: nil, updatedAt: fixedNow, deletedAt: nil
+        )
+
+        XCTAssertEqual(NutritionAggregator.local(meals: [pending], goal: nil).values, .zero)
+    }
 }
 
 private let requestId = UUID(uuidString: "12345678-1234-4123-8123-123456789abc")!
 private let jpegData = Data([0xff, 0xd8, 0xff, 0xe0, 0x01, 0x02, 0xff, 0xd9])
+private let fixedNow = Date(timeIntervalSince1970: 1_784_020_000)
+private let fixedMealTime = Date(timeIntervalSince1970: 1_784_000_000)
+
+@MainActor
+private func acceptedConsentStore() -> AIConsentStore {
+    let store = AIConsentStore(preferences: MemoryAISettingsPreferences(), now: { fixedNow })
+    store.accept()
+    return store
+}
+
+private func pendingDraft(state: PendingMealDraftState) throws -> PendingMealDraft {
+    let estimate = try StrictMealResponseDecoder().decode(
+        validEstimateData(),
+        expectedRequestId: requestId
+    )
+    return PendingMealDraft(
+        id: UUID(uuidString: "20000000-0000-4000-8000-000000000001")!,
+        requestId: requestId,
+        mealTimestamp: fixedMealTime,
+        note: "Less rice",
+        sanitizedJPEG: jpegData,
+        estimate: state == .needsReview ? estimate : nil,
+        state: state,
+        lastPublicErrorCode: state == .failed
+            ? MealAnalysisPublicErrorCode.unavailable.rawValue
+            : nil,
+        createdAt: fixedNow.addingTimeInterval(-60),
+        updatedAt: fixedNow
+    )
+}
+
+private extension PendingMealDraft {
+    func replacingIdentity(id: UUID, requestId: UUID) -> PendingMealDraft {
+        let estimate = estimate.map {
+            MealEstimate(
+                schemaVersion: $0.schemaVersion,
+                requestId: requestId,
+                mealName: $0.mealName,
+                items: $0.items,
+                nutrition: $0.nutrition,
+                confidence: $0.confidence,
+                confidenceReasons: $0.confidenceReasons,
+                assumptions: $0.assumptions,
+                clarification: $0.clarification,
+                warnings: $0.warnings
+            )
+        }
+        return PendingMealDraft(
+            id: id,
+            requestId: requestId,
+            mealTimestamp: mealTimestamp,
+            note: note,
+            sanitizedJPEG: sanitizedJPEG,
+            estimate: estimate,
+            state: state,
+            lastPublicErrorCode: lastPublicErrorCode,
+            createdAt: createdAt,
+            updatedAt: updatedAt
+        )
+    }
+}
 
 private func validRequest(
     note: String? = "Less rice",
@@ -1848,6 +2246,129 @@ private actor DelayedMealConnectionTester: MealConnectionTesting {
         completion?.resume()
         completion = nil
     }
+}
+
+@MainActor
+private final class ToggleModelContextSaver: ModelContextSaving {
+    enum SyntheticFailure: Error { case save }
+
+    var shouldFail = false
+    private(set) var saveCount = 0
+
+    func save(_ context: ModelContext) throws {
+        saveCount += 1
+        if shouldFail { throw SyntheticFailure.save }
+        try context.save()
+    }
+
+    func resetCount() {
+        saveCount = 0
+    }
+}
+
+@MainActor
+private final class MemoryPendingMealDraftStore: PendingMealDraftStoring {
+    private(set) var draft: PendingMealDraft?
+    private(set) var savedDrafts: [PendingMealDraft] = []
+
+    func load() throws -> PendingMealDraft? { draft }
+
+    func save(_ draft: PendingMealDraft) throws {
+        try PendingMealDraftValidator.validate(draft)
+        self.draft = draft
+        savedDrafts.append(draft)
+    }
+
+    func delete() throws {
+        draft = nil
+    }
+}
+
+private actor RecordingDraftAnalyzer: MealAnalyzing {
+    enum Outcome: Sendable {
+        case success
+        case unavailable
+        case rawFailure
+    }
+
+    private var outcomes: [Outcome]
+    private(set) var requests: [MealAnalysisRequest] = []
+
+    init(outcomes: [Outcome]) {
+        self.outcomes = outcomes
+    }
+
+    var requestCount: Int { requests.count }
+
+    func analyze(_ request: MealAnalysisRequest) async throws -> MealEstimate {
+        requests.append(request)
+        let outcome = outcomes.isEmpty ? .success : outcomes.removeFirst()
+        switch outcome {
+        case .success:
+            return try estimateForRequest(request.requestId)
+        case .unavailable:
+            throw MealAnalysisError.unavailable
+        case .rawFailure:
+            throw NSError(
+                domain: "Synthetic private body user@example.test",
+                code: 401,
+                userInfo: [NSLocalizedDescriptionKey: "Synthetic private body with model output"]
+            )
+        }
+    }
+}
+
+private actor StaleCompletionDraftAnalyzer: MealAnalyzing {
+    private var firstContinuation: CheckedContinuation<Void, Never>?
+    private var firstStarted = false
+    private var firstStartWaiters: [CheckedContinuation<Void, Never>] = []
+    private var activeRequests = 0
+    private(set) var requestCount = 0
+    private(set) var maximumConcurrentRequests = 0
+
+    func analyze(_ request: MealAnalysisRequest) async throws -> MealEstimate {
+        requestCount += 1
+        activeRequests += 1
+        maximumConcurrentRequests = max(maximumConcurrentRequests, activeRequests)
+        defer { activeRequests -= 1 }
+
+        if requestCount == 1 {
+            firstStarted = true
+            firstStartWaiters.forEach { $0.resume() }
+            firstStartWaiters.removeAll()
+            await withCheckedContinuation { firstContinuation = $0 }
+        }
+        return try estimateForRequest(request.requestId)
+    }
+
+    func waitForFirstRequest() async {
+        guard !firstStarted else { return }
+        await withCheckedContinuation { firstStartWaiters.append($0) }
+    }
+
+    func completeFirstRequest() {
+        firstContinuation?.resume()
+        firstContinuation = nil
+    }
+}
+
+private func estimateForRequest(_ id: UUID) throws -> MealEstimate {
+    let estimate = try StrictMealResponseDecoder().decode(
+        validEstimateData(),
+        expectedRequestId: requestId
+    )
+    return MealEstimate(
+        schemaVersion: estimate.schemaVersion,
+        requestId: id,
+        mealName: estimate.mealName,
+        items: estimate.items,
+        nutrition: estimate.nutrition,
+        confidence: estimate.confidence,
+        confidenceReasons: estimate.confidenceReasons,
+        assumptions: estimate.assumptions,
+        clarification: estimate.clarification,
+        warnings: estimate.warnings
+    )
 }
 
 private final class FailingOnceMealPhotoStagingFileOperations:

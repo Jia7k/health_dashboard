@@ -9,6 +9,7 @@ enum MealPhotoSourceChoice: Hashable, Sendable {
     case camera
     case library
     case fixture
+    case pending
 }
 
 struct MealCaptureRequest: Identifiable {
@@ -169,6 +170,324 @@ final class MealPhotoPreparation: ObservableObject {
     }
 }
 
+enum MealDraftWorkflowError: Error, Equatable, LocalizedError {
+    case consentRequired
+    case replacementRequiresConfirmation
+    case analysisAlreadyRunning
+    case draftUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .consentRequired:
+            return "Current AI consent is required before analysis."
+        case .replacementRequiresConfirmation:
+            return "Review or discard the existing meal draft first."
+        case .analysisAlreadyRunning:
+            return "A meal analysis is already running."
+        case .draftUnavailable:
+            return "The meal draft is unavailable."
+        }
+    }
+}
+
+@MainActor
+final class MealDraftWorkflow: ObservableObject {
+    typealias AnalyzerFactory = @MainActor () throws -> any MealAnalyzing
+
+    @Published private(set) var draft: PendingMealDraft?
+    @Published private(set) var isAnalyzing = false
+
+    private let store: any PendingMealDraftStoring
+    private let consent: AIConsentStore
+    private let analyzerFactory: AnalyzerFactory
+    private let now: () -> Date
+    private let localeIdentifier: () -> String
+    private let timeZoneIdentifier: () -> String
+    private let makeUUID: () -> UUID
+    private let onDraftChange: () -> Void
+    private var generation: UInt64 = 0
+    private var analysisTask: Task<Void, Never>?
+
+    init(
+        store: any PendingMealDraftStoring,
+        consent: AIConsentStore,
+        analyzerFactory: @escaping AnalyzerFactory,
+        now: @escaping () -> Date = { Date() },
+        localeIdentifier: @escaping () -> String = { Locale.current.identifier },
+        timeZoneIdentifier: @escaping () -> String = { TimeZone.current.identifier },
+        makeUUID: @escaping () -> UUID = { UUID() },
+        onDraftChange: @escaping () -> Void = {}
+    ) {
+        self.store = store
+        self.consent = consent
+        self.analyzerFactory = analyzerFactory
+        self.now = now
+        self.localeIdentifier = localeIdentifier
+        self.timeZoneIdentifier = timeZoneIdentifier
+        self.makeUUID = makeUUID
+        self.onDraftChange = onDraftChange
+        do {
+            draft = try store.load()
+        } catch {
+            try? store.delete()
+            draft = nil
+        }
+    }
+
+    var captureTimestamp: Date { now() }
+
+    func submit(
+        sanitizedJPEG: Data,
+        note: String?,
+        mealTimestamp: Date
+    ) throws {
+        guard analysisTask == nil else {
+            throw MealDraftWorkflowError.analysisAlreadyRunning
+        }
+        guard draft == nil else {
+            throw MealDraftWorkflowError.replacementRequiresConfirmation
+        }
+        guard consent.hasCurrentConsent else {
+            throw MealDraftWorkflowError.consentRequired
+        }
+        let normalizedNote: String?
+        if let note {
+            guard note.unicodeScalars.count <= MealCaptureNote.maximumUnicodeScalars else {
+                throw PendingMealDraftValidationError.invalidNote
+            }
+            let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            normalizedNote = trimmed.isEmpty ? nil : trimmed
+        } else {
+            normalizedNote = nil
+        }
+        let timestamp = now()
+        let draft = PendingMealDraft(
+            id: makeUUID(),
+            requestId: makeUUID(),
+            mealTimestamp: mealTimestamp,
+            note: normalizedNote,
+            sanitizedJPEG: sanitizedJPEG,
+            estimate: nil,
+            state: .captured,
+            lastPublicErrorCode: nil,
+            createdAt: timestamp,
+            updatedAt: timestamp
+        )
+        try PendingMealDraftValidator.validate(draft)
+        try store.save(draft)
+        publish(draft)
+        try startUpload()
+    }
+
+    func retry() throws {
+        guard analysisTask == nil else {
+            throw MealDraftWorkflowError.analysisAlreadyRunning
+        }
+        guard let draft, draft.state == .captured || draft.state == .failed else {
+            throw MealDraftWorkflowError.draftUnavailable
+        }
+        guard consent.hasCurrentConsent else {
+            try failCurrentDraft(code: .consentRequired)
+            throw MealDraftWorkflowError.consentRequired
+        }
+        try startUpload()
+    }
+
+    func waitForCurrentAnalysis() async {
+        let task = analysisTask
+        await task?.value
+    }
+
+    func keepDraftAndCancel() async throws {
+        generation &+= 1
+        let task = analysisTask
+        task?.cancel()
+        await task?.value
+        analysisTask = nil
+        isAnalyzing = false
+        guard var draft else { return }
+        if draft.state == .uploading {
+            draft.state = .captured
+            draft.lastPublicErrorCode = nil
+            draft.updatedAt = now()
+            try store.save(draft)
+            publish(draft)
+        }
+    }
+
+    func discardDraft() async throws {
+        generation &+= 1
+        let task = analysisTask
+        task?.cancel()
+        await task?.value
+        analysisTask = nil
+        isAnalyzing = false
+        try store.delete()
+        publish(nil)
+    }
+
+    func clearAfterConfirmation() {
+        generation &+= 1
+        analysisTask?.cancel()
+        analysisTask = nil
+        isAnalyzing = false
+        publish(nil)
+    }
+
+    private func startUpload() throws {
+        guard analysisTask == nil else {
+            throw MealDraftWorkflowError.analysisAlreadyRunning
+        }
+        guard var draft else { throw MealDraftWorkflowError.draftUnavailable }
+        guard consent.hasCurrentConsent else {
+            try failCurrentDraft(code: .consentRequired)
+            throw MealDraftWorkflowError.consentRequired
+        }
+
+        let analyzer: any MealAnalyzing
+        do {
+            analyzer = try analyzerFactory()
+        } catch {
+            try failCurrentDraft(code: publicCode(for: error))
+            return
+        }
+        draft.state = .uploading
+        draft.estimate = nil
+        draft.lastPublicErrorCode = nil
+        draft.updatedAt = now()
+        try store.save(draft)
+        publish(draft)
+
+        generation &+= 1
+        let activeGeneration = generation
+        let request = MealAnalysisRequest(
+            requestId: draft.requestId,
+            jpegData: draft.sanitizedJPEG,
+            note: draft.note,
+            locale: localeIdentifier(),
+            timeZone: timeZoneIdentifier(),
+            mealTimestamp: draft.mealTimestamp
+        )
+        isAnalyzing = true
+        let task = Task { [weak self] in
+            let result: Result<MealEstimate, Error>
+            do {
+                result = .success(try await analyzer.analyze(request))
+            } catch {
+                result = .failure(error)
+            }
+            self?.finishAnalysis(
+                result,
+                requestID: request.requestId,
+                generation: activeGeneration
+            )
+        }
+        analysisTask = task
+    }
+
+    private func finishAnalysis(
+        _ result: Result<MealEstimate, Error>,
+        requestID: UUID,
+        generation activeGeneration: UInt64
+    ) {
+        guard activeGeneration == generation else { return }
+        defer {
+            analysisTask = nil
+            isAnalyzing = false
+        }
+        guard var draft, draft.requestId == requestID else { return }
+
+        switch result {
+        case let .success(estimate):
+            do {
+                let estimate = try MealEstimateValidator.recalculated(estimate)
+                guard estimate.requestId == requestID else {
+                    throw MealAnalysisError.invalidResponse
+                }
+                draft.estimate = estimate
+                draft.state = .needsReview
+                draft.lastPublicErrorCode = nil
+                draft.updatedAt = now()
+                try store.save(draft)
+                publish(draft)
+            } catch {
+                persistFailure(.invalidResponse, draft: draft)
+            }
+        case let .failure(error):
+            if error is CancellationError {
+                draft.state = .captured
+                draft.lastPublicErrorCode = nil
+                draft.updatedAt = now()
+                do {
+                    try store.save(draft)
+                    publish(draft)
+                } catch {
+                    publish(nil)
+                }
+            } else {
+                persistFailure(publicCode(for: error), draft: draft)
+            }
+        }
+    }
+
+    private func failCurrentDraft(code: MealAnalysisPublicErrorCode) throws {
+        guard let draft else { throw MealDraftWorkflowError.draftUnavailable }
+        var failed = draft
+        failed.state = .failed
+        failed.estimate = nil
+        failed.lastPublicErrorCode = code.rawValue
+        failed.updatedAt = now()
+        try store.save(failed)
+        publish(failed)
+    }
+
+    private func persistFailure(
+        _ code: MealAnalysisPublicErrorCode,
+        draft: PendingMealDraft
+    ) {
+        var failed = draft
+        failed.state = .failed
+        failed.estimate = nil
+        failed.lastPublicErrorCode = code.rawValue
+        failed.updatedAt = now()
+        do {
+            try store.save(failed)
+            publish(failed)
+        } catch {
+            publish(nil)
+        }
+    }
+
+    private func publicCode(for error: Error) -> MealAnalysisPublicErrorCode {
+        guard let error = error as? MealAnalysisError else { return .unavailable }
+        switch error {
+        case .invalidEndpoint, .accessTokenMissing:
+            return .configurationRequired
+        case .authenticationRequired:
+            return .authenticationRequired
+        case .requestTooLarge:
+            return .requestTooLarge
+        case .rateLimited:
+            return .rateLimited
+        case .analysisRefused:
+            return .analysisRefused
+        case .timedOut:
+            return .timedOut
+        case .unavailable, .analysisAlreadyRunning:
+            return .unavailable
+        case .invalidRequest, .invalidResponse:
+            return .invalidResponse
+        case .updateRequired:
+            return .updateRequired
+        }
+    }
+
+    private func publish(_ draft: PendingMealDraft?) {
+        self.draft = draft
+        onDraftChange()
+    }
+}
+
 private struct BoundedMealPhotoTransfer: Transferable {
     let file: TemporaryMealPhotoFile
 
@@ -188,7 +507,10 @@ struct MealCaptureView: View {
     let initialSource: MealPhotoSourceChoice
     let fixtureJPEG: Data?
     @ObservedObject var consent: AIConsentStore
+    @ObservedObject var workflow: MealDraftWorkflow
     let onManualEntry: () -> Void
+    let onOpenSettings: () -> Void
+    let onNeedsReview: () -> Void
     let onClose: () -> Void
 
     @StateObject private var preparation: MealPhotoPreparation
@@ -202,19 +524,26 @@ struct MealCaptureView: View {
     @State private var errorMessage: String?
     @State private var sourceGeneration: UInt64 = 0
     @State private var loadingTask: Task<Void, Never>?
+    @State private var showsDraftCloseOptions = false
 
     init(
         initialSource: MealPhotoSourceChoice,
         preprocessor: any PhotoPreprocessing,
         fixtureJPEG: Data?,
         consent: AIConsentStore,
+        workflow: MealDraftWorkflow,
         onManualEntry: @escaping () -> Void,
+        onOpenSettings: @escaping () -> Void,
+        onNeedsReview: @escaping () -> Void,
         onClose: @escaping () -> Void
     ) {
         self.initialSource = initialSource
         self.fixtureJPEG = fixtureJPEG
         _consent = ObservedObject(wrappedValue: consent)
+        _workflow = ObservedObject(wrappedValue: workflow)
         self.onManualEntry = onManualEntry
+        self.onOpenSettings = onOpenSettings
+        self.onNeedsReview = onNeedsReview
         self.onClose = onClose
         _preparation = StateObject(
             wrappedValue: MealPhotoPreparation(preprocessor: preprocessor)
@@ -276,6 +605,27 @@ struct MealCaptureView: View {
         } message: {
             Text(errorMessage ?? "Choose another photo.")
         }
+        .confirmationDialog(
+            "Close meal draft?",
+            isPresented: $showsDraftCloseOptions,
+            titleVisibility: .visible
+        ) {
+            Button("Keep Draft") {
+                Task {
+                    try? await workflow.keepDraftAndCancel()
+                    onClose()
+                }
+            }
+            Button("Discard Draft", role: .destructive) {
+                Task {
+                    try? await workflow.discardDraft()
+                    onClose()
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The sanitized photo exists only in this pending draft until you confirm or discard it.")
+        }
         .onAppear {
             guard !didOpenInitialSource else { return }
             didOpenInitialSource = true
@@ -285,7 +635,11 @@ struct MealCaptureView: View {
             guard let item else { return }
             load(item)
         }
+        .onChange(of: workflow.draft?.state) { _, state in
+            if state == .needsReview { onNeedsReview() }
+        }
         .onDisappear(perform: releaseImageState)
+        .interactiveDismissDisabled(workflow.draft != nil)
     }
 
     private var sourceBand: some View {
@@ -409,13 +763,23 @@ struct MealCaptureView: View {
 
     private var actionBand: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if preparation.photo != nil {
+            if let draft = workflow.draft {
+                draftStatus(draft)
+            } else if preparation.photo != nil {
                 if consent.hasCurrentConsent {
                     Label("Photo ready for analysis", systemImage: "checkmark.circle.fill")
                         .font(.headline)
                         .foregroundStyle(.mint)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("mealCapture.ready")
+                    Button(action: analyzePreparedPhoto) {
+                        Label("Analyze Meal", systemImage: "sparkles")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.mint)
+                    .foregroundStyle(.black)
+                    .accessibilityIdentifier("mealCapture.analyze")
                 } else {
                     Button { showsConsent = true } label: {
                         Label("Review AI consent", systemImage: "hand.raised.fill")
@@ -463,6 +827,8 @@ struct MealCaptureView: View {
                 return
             }
             startPreparation(.encodedData(fixtureJPEG))
+        case .pending:
+            break
         }
     }
 
@@ -525,13 +891,131 @@ struct MealCaptureView: View {
     }
 
     private func close() {
-        releaseImageState()
-        onClose()
+        if workflow.draft != nil {
+            showsDraftCloseOptions = true
+        } else {
+            releaseImageState()
+            onClose()
+        }
     }
 
     private func useManualEntry() {
         releaseImageState()
         onManualEntry()
+    }
+
+    @ViewBuilder
+    private func draftStatus(_ draft: PendingMealDraft) -> some View {
+        switch draft.state {
+        case .uploading:
+            HStack(spacing: 12) {
+                ProgressView()
+                    .accessibilityIdentifier("mealCapture.analysis")
+                Text("Analyzing sanitized photo")
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case .captured:
+            Label("Meal draft ready to analyze", systemImage: "clock.fill")
+                .font(.headline)
+                .foregroundStyle(.cyan)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: retryDraft) {
+                Label("Analyze Draft", systemImage: "sparkles")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.cyan)
+            .foregroundStyle(.black)
+            .accessibilityIdentifier("mealCapture.retry")
+        case .failed:
+            Label(publicErrorTitle(draft.lastPublicErrorCode), systemImage: "exclamationmark.triangle.fill")
+                .font(.headline)
+                .foregroundStyle(.yellow)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: retryDraft) {
+                Label("Retry", systemImage: "arrow.clockwise")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.cyan)
+            .foregroundStyle(.black)
+            .accessibilityIdentifier("mealCapture.retry")
+            if draft.lastPublicErrorCode == MealAnalysisPublicErrorCode.configurationRequired.rawValue
+                || draft.lastPublicErrorCode == MealAnalysisPublicErrorCode.authenticationRequired.rawValue {
+                Button(action: onOpenSettings) {
+                    Label("AI Settings", systemImage: "gearshape")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+            }
+        case .needsReview:
+            Button(action: onNeedsReview) {
+                Label("Review Estimate", systemImage: "list.bullet.clipboard")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.mint)
+            .foregroundStyle(.black)
+        }
+    }
+
+    private func analyzePreparedPhoto() {
+        guard let photo = preparation.photo else { return }
+        guard note.unicodeScalars.count <= MealCaptureNote.maximumUnicodeScalars else {
+            errorMessage = "The optional note is too long."
+            return
+        }
+        let requestNote = MealCaptureNote.requestValue(note)
+        do {
+            try workflow.submit(
+                sanitizedJPEG: photo.jpegData,
+                note: requestNote,
+                mealTimestamp: workflow.captureTimestamp
+            )
+            preparation.cancelAndClear()
+            note = ""
+            noteWasTruncated = false
+        } catch MealDraftWorkflowError.consentRequired {
+            showsConsent = true
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func retryDraft() {
+        do {
+            try workflow.retry()
+        } catch MealDraftWorkflowError.consentRequired {
+            showsConsent = true
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func publicErrorTitle(_ rawCode: String?) -> String {
+        switch rawCode.flatMap(MealAnalysisPublicErrorCode.init(rawValue:)) {
+        case .configurationRequired:
+            return "Analysis needs AI Settings"
+        case .authenticationRequired:
+            return "Analysis authentication failed"
+        case .requestTooLarge:
+            return "Analysis request is too large"
+        case .rateLimited:
+            return "Analysis is rate limited"
+        case .analysisRefused:
+            return "Analysis was not available for this photo"
+        case .timedOut:
+            return "Analysis timed out"
+        case .invalidResponse:
+            return "Analysis response was invalid"
+        case .updateRequired:
+            return "Analysis requires an app update"
+        case .consentRequired:
+            return "Analysis needs current consent"
+        case .unavailable, .none:
+            return "Analysis unavailable"
+        }
     }
 }
 
