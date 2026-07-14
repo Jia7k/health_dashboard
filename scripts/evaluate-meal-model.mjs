@@ -131,6 +131,7 @@ export async function runMealModelEvaluation({
   now = () => new Date(),
   log = console.log,
   signal,
+  writePromotionMarker = writePrivateJson,
   validateManifest = (value) => validateNutrition5kManifest(value)
 }) {
   const gate = validatePaidRunGate(argv, env);
@@ -223,10 +224,17 @@ export async function runMealModelEvaluation({
     await writeSummary();
   }
   if (promotion.passed && !signal?.aborted) {
-    await writePrivateJson(join(outputDirectory, "promotion-passed.json"), {
+    const markerPath = join(outputDirectory, "promotion-passed.json");
+    await writePromotionMarker(markerPath, {
       kind: "internal_regression_thresholds_passed",
       completed: true
     });
+    if (signal?.aborted) {
+      await rm(markerPath, { force: true });
+      interrupted = true;
+      promotion = { passed: false, failedThresholds: ["interrupted"] };
+      await writeSummary();
+    }
   }
   return { exitCode: interrupted || signal?.aborted ? 130 : promotion.passed ? 0 : 1, summaryPath, outputDirectory, promotion };
 }

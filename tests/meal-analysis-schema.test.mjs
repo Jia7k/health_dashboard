@@ -936,6 +936,48 @@ test("evaluation observes abort after the final de-identified record is logged",
   await assert.rejects(stat(join(result.outputDirectory, "promotion-passed.json")));
 });
 
+test("evaluation removes a promotion marker that materializes before an abort", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "nutrition5k-evaluation-marker-abort-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const fixturesDirectory = join(directory, "images");
+  const artifactsDirectory = join(directory, "artifacts");
+  const sourceBytes = Buffer.from("source-png");
+  const manifest = syntheticManifest(24, sourceBytes);
+  await mkdir(fixturesDirectory, { recursive: true });
+  await Promise.all(manifest.cases.map((fixture) => writeFile(
+    join(fixturesDirectory, `${fixture.opaqueId}.png`), sourceBytes
+  )));
+  const controller = new AbortController();
+  let markerWrites = 0;
+  const result = await runMealModelEvaluation({
+    argv: ["--confirm-paid-run"],
+    env: { OPENAI_API_KEY: "unit-test-key", OPENAI_MODEL: "test-marker-abort" },
+    manifest,
+    fixturesDirectory,
+    artifactsDirectory,
+    signal: controller.signal,
+    convertPngToJpeg: async () => syntheticJpegBytes(),
+    inspectDerivedJpeg: async () => ({ format: "jpeg", width: 1, height: 1 }),
+    analyzer: async ({ requestId }) => evaluationEstimate(requestId, "Chicken"),
+    writePromotionMarker: async (path, value) => {
+      markerWrites += 1;
+      await writeFile(path, JSON.stringify(value));
+      controller.abort();
+    },
+    now: () => new Date("2026-07-14T00:00:00.000Z"),
+    log() {},
+    validateManifest: () => ({ ok: true })
+  });
+
+  assert.equal(markerWrites, 1);
+  assert.equal(result.exitCode, 130);
+  assert.deepEqual(result.promotion, { passed: false, failedThresholds: ["interrupted"] });
+  const summary = JSON.parse(await readFile(result.summaryPath, "utf8"));
+  assert.equal(summary.completed, false);
+  assert.equal(summary.promotion.passed, false);
+  await assert.rejects(stat(join(result.outputDirectory, "promotion-passed.json")));
+});
+
 function applyParityMutation(value, mutation) {
   switch (mutation) {
     case "none":
