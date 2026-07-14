@@ -1,6 +1,15 @@
 node_modules/
 data/
 .DS_Store
-meal-proxy/.env*
+.env*
+!.env.example
+!.env.*.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.crt
+*.cer
+*.mobileprovision
 tests/fixtures/meal-evaluation/images/
 artifacts/meal-evaluation/

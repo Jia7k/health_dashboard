@@ -20,6 +20,16 @@ const MAX_REDIRECTS = 3;
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_DESTINATION = join(ROOT, "tests/fixtures/meal-evaluation/images");
 const DEFAULT_MANIFEST_PATH = join(ROOT, "tests/fixtures/meal-evaluation/nutrition5k-manifest.json");
+const SINGAPORE_REVIEW_DISHES = [
+  "mixed rice",
+  "chicken rice",
+  "laksa",
+  "nasi lemak",
+  "roti prata",
+  "bak chor mee",
+  "biryani",
+  "fish soup"
+];
 const EXPECTED_METADATA_SOURCES = [
   {
     objectPath: "metadata/dish_metadata_cafe1.csv",
@@ -73,6 +83,9 @@ export function validateNutrition5kManifest(manifest, { requireOfficialSelection
     }
     if (!isGroundTruth(fixture.groundTruth)) errors.push("fixture ground truth is invalid");
     if (!Number.isInteger(fixture.ingredientCount) || fixture.ingredientCount < 1) errors.push("ingredient count is invalid");
+    if (typeof fixture.materiallyAmbiguous !== "boolean" || fixture.materiallyAmbiguous !== (fixture.ingredientCount > 1)) {
+      errors.push("material ambiguity must match mixed-plate ingredient count");
+    }
     if (!Array.isArray(fixture.expectedPrimaryCategoryAliases) || fixture.expectedPrimaryCategoryAliases.length === 0
       || !fixture.expectedPrimaryCategoryAliases.every((value) => typeof value === "string" && value.trim().length > 0)) {
       errors.push("primary category aliases are invalid");
@@ -92,6 +105,31 @@ export function validateNutrition5kManifest(manifest, { requireOfficialSelection
   return { ok: errors.length === 0, errors: [...new Set(errors)] };
 }
 
+export function validateSingaporeReview(review) {
+  const errors = [];
+  if (!isObject(review) || review.schemaVersion !== 1) errors.push("schemaVersion must be 1");
+  if (typeof review?.scope !== "string" || review.scope.length === 0) errors.push("scope is required");
+  if (!Array.isArray(review?.cases) || review.cases.length !== SINGAPORE_REVIEW_DISHES.length) {
+    errors.push("exactly eight qualitative cases are required");
+  }
+  const cases = Array.isArray(review?.cases) ? review.cases : [];
+  if (JSON.stringify(cases.map((entry) => entry?.dish)) !== JSON.stringify(SINGAPORE_REVIEW_DISHES)) {
+    errors.push("qualitative dishes must use the approved ordered names");
+  }
+  for (const entry of cases) {
+    if (!isObject(entry) || Object.keys(entry).sort().join(",") !== "ambiguityThemes,dish,qualitativeOnly") {
+      errors.push("qualitative cases may not contain ground truth, images, scores, or promotion fields");
+      continue;
+    }
+    if (entry.qualitativeOnly !== true) errors.push("qualitativeOnly must be true");
+    if (!Array.isArray(entry.ambiguityThemes) || entry.ambiguityThemes.length < 1 || entry.ambiguityThemes.length > 4
+      || !entry.ambiguityThemes.every((theme) => typeof theme === "string" && theme.trim().length > 0 && theme.length <= 100)) {
+      errors.push("ambiguity themes must be nonempty and bounded");
+    }
+  }
+  return { ok: errors.length === 0, errors: [...new Set(errors)] };
+}
+
 export async function fetchNutrition5kFixtures({
   manifest,
   destination = DEFAULT_DESTINATION,
@@ -101,7 +139,8 @@ export async function fetchNutrition5kFixtures({
   maxBytes = MAX_DOWNLOAD_BYTES,
   log = console.log,
   validateManifest = (value) => validateNutrition5kManifest(value),
-  allowTemporaryDestination = false
+  allowTemporaryDestination = false,
+  signal
 }) {
   if (acceptLicense !== true) throw new Error("Fixture retrieval requires the literal --accept-license flag.");
   const validation = validateManifest(manifest);
@@ -120,18 +159,23 @@ export async function fetchNutrition5kFixtures({
       continue;
     }
     await rm(output, { force: true });
-    await downloadFixture({ fixture, output, transport, timeoutMs, maxBytes });
+    await downloadFixture({ fixture, output, transport, timeoutMs, maxBytes, signal });
     downloaded += 1;
   }
   log(`Verified ${downloaded + verifiedExisting} official Nutrition5k fixtures.`);
   return { downloaded, verifiedExisting };
 }
 
-async function downloadFixture({ fixture, output, transport, timeoutMs, maxBytes }) {
+async function downloadFixture({ fixture, output, transport, timeoutMs, maxBytes, signal }) {
   const temporary = `${output}.partial-${process.pid}-${Math.random().toString(16).slice(2)}`;
+  const abortScope = createAbortScope(signal, timeoutMs);
+  let response;
+  let renamed = false;
   try {
-    const response = await requestApprovedObject(fixture, transport, timeoutMs);
+    response = await requestApprovedObject(fixture, transport, abortScope.signal);
+    throwIfAborted(abortScope.signal);
     if (response.status < 200 || response.status >= 300) {
+      await cancelResponseBody(response.body);
       throw new Error(`Fixture download returned HTTP ${response.status}.`);
     }
     if (!response.body) throw new Error("Fixture download did not include a body.");
@@ -148,36 +192,87 @@ async function downloadFixture({ fixture, output, transport, timeoutMs, maxBytes
         callback(null, chunk);
       }
     });
-    await pipeline(toNodeReadable(response.body), limit, createWriteStream(temporary, { flags: "wx", mode: 0o600 }));
+    await pipeline(
+      toNodeReadable(response.body),
+      limit,
+      createWriteStream(temporary, { flags: "wx", mode: 0o600 }),
+      { signal: abortScope.signal }
+    );
+    throwIfAborted(abortScope.signal);
     const actual = digest.digest("hex");
     if (actual !== fixture.source.pngSha256) throw new Error("Fixture SHA-256 did not match the manifest.");
+    throwIfAborted(abortScope.signal);
     await rename(temporary, output);
+    renamed = true;
   } catch (error) {
-    await rm(temporary, { force: true });
+    if (abortScope.signal.aborted) throw abortError();
     throw error;
+  } finally {
+    abortScope.dispose();
+    if (!renamed) await rm(temporary, { force: true });
   }
 }
 
-async function requestApprovedObject(fixture, transport, timeoutMs) {
+async function requestApprovedObject(fixture, transport, signal) {
   let url = new URL(fixture.source.url);
   for (let redirect = 0; redirect <= MAX_REDIRECTS; redirect += 1) {
+    throwIfAborted(signal);
     assertApprovedUrl(url, fixture);
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     let response;
     try {
-      response = await transport(url, { redirect: "manual", signal: controller.signal });
-    } finally {
-      clearTimeout(timeout);
+      response = await transport(url, { redirect: "manual", signal });
+    } catch (error) {
+      if (signal.aborted) throw abortError();
+      throw error;
     }
+    throwIfAborted(signal);
     if (!response || !Number.isInteger(response.status)) throw new Error("Fixture transport returned an invalid response.");
     if (response.status < 300 || response.status >= 400) return response;
     const location = readHeader(response.headers, "location");
+    await cancelResponseBody(response.body);
     if (!location) throw new Error("Fixture redirect did not include a location.");
     url = new URL(location, url);
     assertApprovedUrl(url, fixture);
   }
   throw new Error("Fixture download exceeded the redirect limit.");
+}
+
+function createAbortScope(externalSignal, timeoutMs) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (externalSignal?.aborted) abort();
+  externalSignal?.addEventListener("abort", abort, { once: true });
+  const timeout = setTimeout(abort, timeoutMs);
+  return {
+    signal: controller.signal,
+    dispose() {
+      clearTimeout(timeout);
+      externalSignal?.removeEventListener("abort", abort);
+    }
+  };
+}
+
+async function cancelResponseBody(body) {
+  if (!body) return;
+  if (typeof body.cancel === "function") {
+    await body.cancel();
+    return;
+  }
+  if (typeof body.destroy === "function") {
+    body.destroy();
+    return;
+  }
+  if (typeof body.resume === "function") body.resume();
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw abortError();
+}
+
+function abortError() {
+  const error = new Error("Fixture retrieval aborted.");
+  error.name = "AbortError";
+  return error;
 }
 
 function assertApprovedUrl(url, fixture) {

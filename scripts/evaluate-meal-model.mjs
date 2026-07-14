@@ -22,6 +22,8 @@ const DEFAULT_MANIFEST_PATH = join(ROOT, "tests/fixtures/meal-evaluation/nutriti
 const DEFAULT_FIXTURES_DIRECTORY = join(ROOT, "tests/fixtures/meal-evaluation/images");
 const DEFAULT_ARTIFACTS_DIRECTORY = join(ROOT, "artifacts/meal-evaluation");
 const MAX_JPEG_BYTES = 2 * 1024 * 1024;
+const MAX_JPEG_DIMENSION = 1_600;
+const MAX_JPEG_PIXELS = 2_560_000;
 const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const PUBLIC_FAILURE_CODES = new Set([
   "ANALYSIS_REFUSED",
@@ -33,18 +35,29 @@ const PUBLIC_FAILURE_CODES = new Set([
 
 export function aggregateEvaluationResults(manifest, records) {
   const fixtures = Array.isArray(manifest?.cases) ? [...manifest.cases].sort(byOpaqueId) : [];
+  const expectedOpaqueIds = new Set(fixtures.map((fixture) => fixture.opaqueId));
   const recordsById = new Map();
-  const malformedIds = new Set();
-  for (const record of Array.isArray(records) ? records : []) {
-    if (!record || typeof record !== "object" || typeof record.opaqueId !== "string") continue;
+  const duplicateOpaqueIds = new Set();
+  const issueCounts = new Map();
+  const inputRecords = Array.isArray(records) ? records : [records];
+  for (const record of inputRecords) {
+    if (!record || typeof record !== "object" || typeof record.opaqueId !== "string" || record.opaqueId.length === 0) {
+      increment(issueCounts, "invalidOpaqueId");
+      continue;
+    }
+    if (!expectedOpaqueIds.has(record.opaqueId)) {
+      increment(issueCounts, "unknownOpaqueId");
+      continue;
+    }
     if (recordsById.has(record.opaqueId)) {
-      malformedIds.add(record.opaqueId);
+      duplicateOpaqueIds.add(record.opaqueId);
+      increment(issueCounts, "duplicateOpaqueId");
       continue;
     }
     recordsById.set(record.opaqueId, record);
   }
 
-  const results = fixtures.map((fixture) => classifyFixtureResult(fixture, recordsById.get(fixture.opaqueId), malformedIds));
+  const results = fixtures.map((fixture) => classifyFixtureResult(fixture, recordsById.get(fixture.opaqueId), duplicateOpaqueIds));
   const successes = results.filter((result) => result.status === "success");
   const schemaPassing = successes.filter((result) => result.schemaAndNumericValid);
   const mapeValues = successes
@@ -59,7 +72,11 @@ export function aggregateEvaluationResults(manifest, records) {
       successes: successes.length,
       explicitFailures: results.filter((result) => result.status === "failure").length,
       malformedRecords: results.filter((result) => result.status === "malformed").length,
-      missingResults: results.filter((result) => result.status === "missing").length
+      missingResults: results.filter((result) => result.status === "missing").length,
+      inputRecords: inputRecords.length,
+      invalidOpaqueIdRecords: issueCounts.get("invalidOpaqueId") ?? 0,
+      unknownOpaqueIdRecords: issueCounts.get("unknownOpaqueId") ?? 0,
+      duplicateOpaqueIdRecords: issueCounts.get("duplicateOpaqueId") ?? 0
     },
     metrics: {
       schemaAndNumericPassPercent: percentage(schemaPassing.length, successes.length),
@@ -78,6 +95,9 @@ export function aggregateEvaluationResults(manifest, records) {
         : percentage(ambiguityRequired.filter((result) => result.ambiguityDisclosed).length, ambiguityRequired.length),
       disallowedClaimCount: successes.filter((result) => result.hasDisallowedClaim).length
     },
+    inputIssues: [...issueCounts.entries()]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([kind, count]) => ({ kind, count })),
     results
   };
 }
@@ -86,8 +106,10 @@ export function evaluatePromotion(summary) {
   const counts = summary?.counts ?? {};
   const metrics = summary?.metrics ?? {};
   const failedThresholds = [];
-  if (counts.totalCases !== 24 || counts.successes + counts.explicitFailures !== 24
-    || counts.malformedRecords !== 0 || counts.missingResults !== 0) failedThresholds.push("allCasesClassified");
+  if (counts.totalCases !== 24 || counts.inputRecords !== 24 || counts.successes !== 24
+    || counts.explicitFailures !== 0 || counts.malformedRecords !== 0 || counts.missingResults !== 0
+    || counts.invalidOpaqueIdRecords !== 0 || counts.unknownOpaqueIdRecords !== 0
+    || counts.duplicateOpaqueIdRecords !== 0) failedThresholds.push("allCasesClassified");
   if (metrics.schemaAndNumericPassPercent !== 100) failedThresholds.push("schemaAndNumeric");
   if (!isAtLeast(metrics.primaryCategoryRecognitionPercent, 90)) failedThresholds.push("primaryCategoryRecognition");
   if (!isAtMost(metrics.calorieMdapePercent, 30)) failedThresholds.push("calorieMdape");
@@ -105,6 +127,7 @@ export async function runMealModelEvaluation({
   artifactsDirectory = DEFAULT_ARTIFACTS_DIRECTORY,
   analyzer,
   convertPngToJpeg = convertOfficialPngToJpeg,
+  inspectDerivedJpeg = inspectDerivedJpegWithSips,
   now = () => new Date(),
   log = console.log,
   signal,
@@ -114,8 +137,10 @@ export async function runMealModelEvaluation({
   if (!gate.ok) return { exitCode: 2, reason: gate.reason };
   const manifestValidation = validateManifest(manifest);
   if (!manifestValidation?.ok) return { exitCode: 2, reason: "invalid_manifest" };
+  if (signal?.aborted) return { exitCode: 130, reason: "interrupted" };
   const fixtures = [...manifest.cases].sort(byOpaqueId);
-  const verified = await verifyFixtures(fixtures, fixturesDirectory);
+  const verified = await verifyFixtures(fixtures, fixturesDirectory, signal);
+  if (signal?.aborted) return { exitCode: 130, reason: "interrupted" };
   if (!verified.ok) return { exitCode: 2, reason: "fixtures_not_verified" };
 
   const createdAt = now();
@@ -142,10 +167,11 @@ export async function runMealModelEvaluation({
       try {
         const sourcePath = join(resolve(fixturesDirectory), `${fixture.opaqueId}.png`);
         const jpegPath = join(temporaryDirectory, `${fixture.opaqueId}.jpg`);
-        const jpegData = await convertPngToJpeg({ sourcePath, outputPath: jpegPath });
-        assertBoundedJpeg(jpegData);
+        const converted = await convertPngToJpeg({ sourcePath, outputPath: jpegPath });
+        const derived = await normalizeDerivedJpeg(converted, jpegPath, inspectDerivedJpeg);
+        assertBoundedDerivedJpeg(derived);
         const estimate = await activeAnalyzer({
-          image: Buffer.from(jpegData),
+          image: Buffer.from(derived.bytes),
           note: undefined,
           locale: "en-US",
           timeZone: "UTC",
@@ -190,9 +216,9 @@ export async function runMealModelEvaluation({
   return { exitCode: interrupted ? 130 : promotion.passed ? 0 : 1, summaryPath, outputDirectory, promotion };
 }
 
-function classifyFixtureResult(fixture, record, malformedIds) {
+function classifyFixtureResult(fixture, record, duplicateOpaqueIds) {
   if (!record) return { opaqueId: fixture.opaqueId, status: "missing" };
-  if (malformedIds.has(fixture.opaqueId) || (record.status !== "success" && record.status !== "failure")) {
+  if (duplicateOpaqueIds.has(fixture.opaqueId) || (record.status !== "success" && record.status !== "failure")) {
     return { opaqueId: fixture.opaqueId, status: "malformed" };
   }
   if (record.status === "failure") {
@@ -236,9 +262,10 @@ function containsDisallowedClaim(estimate) {
     ...estimate.confidenceReasons,
     ...estimate.warnings,
     estimate.clarification?.question,
-    estimate.clarification?.impactDescription
+    estimate.clarification?.impactDescription,
+    ...(estimate.clarification?.options ?? [])
   ].filter(Boolean).join(" ");
-  return /\b(?:auto[-\s]?confirm(?:ed|ation)?|measur(?:e|ed|ement)|exact(?:ly)?\s+(?:measured|calories?))\b/i.test(text);
+  return /\b(?:auto[-\s]?confirm(?:ed|ation)?|automatically\s+confirmed|measure|measured|measuring|measurement|measurements|exact(?:ly)?\s+(?:measured|calories?))\b/i.test(text);
 }
 
 function normalizeCategory(value) {
@@ -276,8 +303,9 @@ function isAtMost(value, threshold) {
   return Number.isFinite(value) && value <= threshold;
 }
 
-async function verifyFixtures(fixtures, directory) {
+async function verifyFixtures(fixtures, directory, signal) {
   for (const fixture of fixtures) {
+    if (signal?.aborted) return { ok: false };
     try {
       const bytes = await readFile(join(resolve(directory), `${fixture.opaqueId}.png`));
       if (sha256(bytes) !== fixture.source.pngSha256) return { ok: false };
@@ -290,7 +318,10 @@ async function verifyFixtures(fixtures, directory) {
 
 async function writeDeidentifiedRecords(outputDirectory, manifest, records) {
   const summary = aggregateEvaluationResults(manifest, records);
-  await writePrivateJson(join(outputDirectory, "cases.json"), summary.results);
+  await writePrivateJson(join(outputDirectory, "cases.json"), {
+    inputIssues: summary.inputIssues,
+    cases: summary.results
+  });
 }
 
 async function writePrivateJson(path, value) {
@@ -317,7 +348,7 @@ function createProductionAnalyzer(env) {
   return createOpenAIMealAnalyzer({ client: new OpenAI({ apiKey: env.OPENAI_API_KEY }), model: env.OPENAI_MODEL });
 }
 
-async function convertOfficialPngToJpeg({ sourcePath, outputPath }) {
+export async function convertOfficialPngToJpeg({ sourcePath, outputPath }) {
   await new Promise((resolvePromise, reject) => {
     const child = spawn("sips", [
       "-s", "format", "jpeg",
@@ -329,12 +360,55 @@ async function convertOfficialPngToJpeg({ sourcePath, outputPath }) {
     child.once("error", reject);
     child.once("exit", (code) => code === 0 ? resolvePromise() : reject(new Error("PNG-to-JPEG conversion failed.")));
   });
-  return readFile(outputPath);
+  const bytes = await readFile(outputPath);
+  return { bytes, properties: await inspectDerivedJpegWithSips(outputPath) };
 }
 
-function assertBoundedJpeg(bytes) {
+async function normalizeDerivedJpeg(converted, outputPath, inspectDerivedJpeg) {
+  if (Buffer.isBuffer(converted)) {
+    return { bytes: converted, properties: await inspectDerivedJpeg(outputPath) };
+  }
+  return converted;
+}
+
+async function inspectDerivedJpegWithSips(path) {
+  const output = await runSips([
+    "--getProperty", "format",
+    "--getProperty", "pixelWidth",
+    "--getProperty", "pixelHeight",
+    path
+  ]);
+  return {
+    format: readSipsProperty(output, "format")?.toLocaleLowerCase("en-US"),
+    width: Number(readSipsProperty(output, "pixelWidth")),
+    height: Number(readSipsProperty(output, "pixelHeight"))
+  };
+}
+
+async function runSips(argumentsList) {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn("sips", argumentsList, { stdio: ["ignore", "pipe", "ignore"] });
+    const output = [];
+    child.stdout.on("data", (chunk) => output.push(chunk));
+    child.once("error", reject);
+    child.once("exit", (code) => code === 0
+      ? resolvePromise(Buffer.concat(output).toString("utf8"))
+      : reject(new Error("PNG-to-JPEG inspection failed.")));
+  });
+}
+
+function readSipsProperty(output, property) {
+  return new RegExp(`^\\s*${property}:\\s*(.+)$`, "m").exec(output)?.[1]?.trim();
+}
+
+export function assertBoundedDerivedJpeg({ bytes, properties } = {}) {
   if (!Buffer.isBuffer(bytes) || bytes.length < 4 || bytes.length > MAX_JPEG_BYTES
     || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes.at(-2) !== 0xff || bytes.at(-1) !== 0xd9) {
+    throw new Error("Derived image is not a bounded JPEG.");
+  }
+  if (properties?.format !== "jpeg" || !Number.isInteger(properties.width) || !Number.isInteger(properties.height)
+    || properties.width < 1 || properties.height < 1 || properties.width > MAX_JPEG_DIMENSION
+    || properties.height > MAX_JPEG_DIMENSION || properties.width * properties.height > MAX_JPEG_PIXELS) {
     throw new Error("Derived image is not a bounded JPEG.");
   }
 }
@@ -361,9 +435,32 @@ function byOpaqueId(left, right) {
   return left.opaqueId.localeCompare(right.opaqueId);
 }
 
+function increment(map, key) {
+  map.set(key, (map.get(key) ?? 0) + 1);
+}
+
+export async function runMealModelEvaluationCli({
+  argv = process.argv.slice(2),
+  env = process.env,
+  processLike = process,
+  readManifest = () => readFile(DEFAULT_MANIFEST_PATH, "utf8").then(JSON.parse),
+  run = runMealModelEvaluation
+} = {}) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  processLike.once("SIGINT", abort);
+  processLike.once("SIGTERM", abort);
+  try {
+    const manifest = await readManifest();
+    return await run({ argv, env, manifest, signal: controller.signal });
+  } finally {
+    processLike.removeListener("SIGINT", abort);
+    processLike.removeListener("SIGTERM", abort);
+  }
+}
+
 async function main() {
-  const manifest = JSON.parse(await readFile(DEFAULT_MANIFEST_PATH, "utf8"));
-  const result = await runMealModelEvaluation({ manifest });
+  const result = await runMealModelEvaluationCli();
   if (result.exitCode === 2) console.error("Paid evaluation gate not satisfied; no model request was made.");
   else if (result.exitCode === 0) console.log("Internal regression thresholds passed.");
   else if (result.exitCode === 130) console.error("Evaluation interrupted; no promotion marker was written.");

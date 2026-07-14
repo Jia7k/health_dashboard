@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { EventEmitter } from "node:events";
+import { spawn } from "node:child_process";
 import {
   MEAL_ESTIMATE_SCHEMA_VERSION,
   mealEstimateJsonSchema,
@@ -14,12 +16,16 @@ import {
 } from "../meal-proxy/lib/meal-schema.mjs";
 import {
   aggregateEvaluationResults,
+  assertBoundedDerivedJpeg,
+  convertOfficialPngToJpeg,
   evaluatePromotion,
-  runMealModelEvaluation
+  runMealModelEvaluation,
+  runMealModelEvaluationCli
 } from "../scripts/evaluate-meal-model.mjs";
 import {
   fetchNutrition5kFixtures,
-  validateNutrition5kManifest
+  validateNutrition5kManifest,
+  validateSingaporeReview
 } from "../scripts/fetch-nutrition5k-fixtures.mjs";
 
 const REQUEST_ID = "6f14d0fe-3c0e-4a22-bac2-a79ce17d4311";
@@ -379,7 +385,17 @@ test("classifies malformed, missing, and empty evaluation records without silent
 
 test("requires every inclusive promotion threshold and accepts exact boundaries", () => {
   const summary = {
-    counts: { totalCases: 24, successes: 24, explicitFailures: 0, malformedRecords: 0, missingResults: 0 },
+    counts: {
+      totalCases: 24,
+      successes: 24,
+      explicitFailures: 0,
+      malformedRecords: 0,
+      missingResults: 0,
+      inputRecords: 24,
+      invalidOpaqueIdRecords: 0,
+      unknownOpaqueIdRecords: 0,
+      duplicateOpaqueIdRecords: 0
+    },
     metrics: {
       schemaAndNumericPassPercent: 100,
       primaryCategoryRecognitionPercent: 90,
@@ -394,6 +410,226 @@ test("requires every inclusive promotion threshold and accepts exact boundaries"
   const failed = structuredClone(summary);
   failed.metrics.calorieMdapePercent = 30.001;
   assert.equal(evaluatePromotion(failed).passed, false);
+});
+
+test("promotion requires exactly twenty-four valid successes and preserves unexpected input only as de-identified issues", () => {
+  const manifest = syntheticManifest(24);
+  const allSuccesses = manifest.cases.map((fixture) => syntheticSuccess(fixture));
+  const oneSuccess = [syntheticSuccess(manifest.cases[0]), ...manifest.cases.slice(1).map((fixture) => syntheticFailure(fixture, "INVALID_MODEL_OUTPUT"))];
+  const oneFailure = [...manifest.cases.slice(0, 23).map((fixture) => syntheticSuccess(fixture)), syntheticFailure(manifest.cases[23], "INVALID_MODEL_OUTPUT")];
+
+  for (const records of [oneSuccess, oneFailure, []]) {
+    const summary = aggregateEvaluationResults(manifest, records);
+    assert.equal(evaluatePromotion(summary).passed, false);
+  }
+
+  const unknown = aggregateEvaluationResults(manifest, [...allSuccesses, {
+    opaqueId: "n5k-99",
+    status: "success",
+    estimate: evaluationEstimate(randomUUID(), "Chicken")
+  }]);
+  assert.equal(unknown.counts.unknownOpaqueIdRecords, 1);
+  assert.equal(unknown.inputIssues[0].kind, "unknownOpaqueId");
+  assert.equal(Object.hasOwn(unknown.inputIssues[0], "opaqueId"), false);
+  assert.equal(evaluatePromotion(unknown).passed, false);
+
+  const invalid = aggregateEvaluationResults(manifest, [...allSuccesses, { status: "failure" }]);
+  assert.equal(invalid.counts.invalidOpaqueIdRecords, 1);
+  assert.equal(evaluatePromotion(invalid).passed, false);
+
+  const nonStringId = aggregateEvaluationResults(manifest, [...allSuccesses, { opaqueId: 7, status: "failure" }]);
+  assert.equal(nonStringId.counts.inputRecords, 25);
+  assert.equal(nonStringId.counts.invalidOpaqueIdRecords, 1);
+  assert.equal(evaluatePromotion(nonStringId).passed, false);
+
+  const duplicateRecords = [...allSuccesses, allSuccesses[0]];
+  const duplicate = aggregateEvaluationResults(manifest, duplicateRecords);
+  assert.equal(duplicate.counts.duplicateOpaqueIdRecords, 1);
+  assert.equal(duplicate.counts.successes, 23);
+  assert.equal(duplicate.counts.malformedRecords, 1);
+  assert.equal(evaluatePromotion(duplicate).passed, false);
+  assert.deepEqual(duplicate, aggregateEvaluationResults(manifest, [...duplicateRecords].reverse()));
+});
+
+test("materially ambiguous plates require disclosure even at medium confidence", () => {
+  const manifest = syntheticManifest(1);
+  manifest.cases[0].materiallyAmbiguous = true;
+  const undisclosed = syntheticSuccess(manifest.cases[0], {}, {
+    confidence: "medium",
+    assumptions: [],
+    itemAssumptions: [],
+    clarification: null
+  });
+  const disclosed = syntheticSuccess(manifest.cases[0], {}, {
+    confidence: "high",
+    assumptions: [],
+    itemAssumptions: [],
+    clarification: {
+      question: "Which portion is closest?",
+      impactDescription: "Portion changes calories.",
+      options: ["Small", "Large"]
+    }
+  });
+
+  assert.equal(aggregateEvaluationResults(manifest, [undisclosed]).metrics.ambiguityDisclosurePercent, 0);
+  assert.equal(aggregateEvaluationResults(manifest, [disclosed]).metrics.ambiguityDisclosurePercent, 100);
+});
+
+test("manifest requires material ambiguity, exact GCS-prefix notation, and a bounded Singapore appendix", async () => {
+  const manifest = JSON.parse(await readFile(
+    new URL("./fixtures/meal-evaluation/nutrition5k-manifest.json", import.meta.url),
+    "utf8"
+  ));
+  const singapore = JSON.parse(await readFile(
+    new URL("./fixtures/meal-evaluation/singapore-review.json", import.meta.url),
+    "utf8"
+  ));
+  assert.deepEqual(validateNutrition5kManifest(manifest), { ok: true, errors: [] });
+  assert.deepEqual(validateSingaporeReview(singapore), { ok: true, errors: [] });
+
+  for (const fixture of manifest.cases) {
+    assert.equal(fixture.materiallyAmbiguous, fixture.ingredientCount > 1);
+    assert.equal(
+      fixture.source.objectPath,
+      `nutrition5k_dataset/imagery/realsense_overhead/${fixture.dishId}/rgb.png`
+    );
+  }
+  assert.match(manifest.selectionProcedure, /GCS object path.*nutrition5k_dataset\/imagery\/realsense_overhead/i);
+  assert.match(manifest.selectionProcedure, /conceptual.*imagery\/realsense_overhead/i);
+
+  const missingAmbiguity = structuredClone(manifest);
+  delete missingAmbiguity.cases[0].materiallyAmbiguous;
+  assert.equal(validateNutrition5kManifest(missingAmbiguity).ok, false);
+  const wrongAmbiguity = structuredClone(manifest);
+  wrongAmbiguity.cases[0].materiallyAmbiguous = true;
+  assert.equal(validateNutrition5kManifest(wrongAmbiguity).ok, false);
+
+  const invalidSingapore = structuredClone(singapore);
+  invalidSingapore.cases[0].groundTruth = { calories: 1 };
+  assert.equal(validateSingaporeReview(invalidSingapore).ok, false);
+  invalidSingapore.cases[0] = { dish: "mixed rice", qualitativeOnly: true, ambiguityThemes: [] };
+  assert.equal(validateSingaporeReview(invalidSingapore).ok, false);
+});
+
+test("fixture retrieval aborts stalled transfers and removes every partial file", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "nutrition5k-fetch-abort-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const sourceBytes = Buffer.from("source-png");
+  const manifest = syntheticManifest(1, sourceBytes);
+  const destination = join(directory, "images");
+  const options = {
+    manifest,
+    destination,
+    acceptLicense: true,
+    allowTemporaryDestination: true,
+    validateManifest: () => ({ ok: true }),
+    log() {}
+  };
+
+  await assert.rejects(fetchNutrition5kFixtures({
+    ...options,
+    timeoutMs: 10,
+    transport: async () => responseFrom(stalledBody())
+  }), /abort/i);
+  await assert.rejects(stat(join(destination, "n5k-01.png")));
+  assert.deepEqual(await readdir(destination), []);
+
+  const controller = new AbortController();
+  const pending = fetchNutrition5kFixtures({
+    ...options,
+    signal: controller.signal,
+    timeoutMs: 1_000,
+    transport: async () => responseFrom(stalledBody())
+  });
+  setTimeout(() => controller.abort(), 10);
+  await assert.rejects(pending, /abort/i);
+  await assert.rejects(stat(join(destination, "n5k-01.png")));
+  assert.deepEqual(await readdir(destination), []);
+});
+
+test("CLI signal handling aborts an injected evaluator and removes bounded listeners", async () => {
+  for (const event of ["SIGINT", "SIGTERM"]) {
+    const processLike = new EventEmitter();
+    let runSignal;
+    const resultPromise = runMealModelEvaluationCli({
+      argv: ["--confirm-paid-run"],
+      env: { OPENAI_API_KEY: "unit-test-key", OPENAI_MODEL: "test-model" },
+      processLike,
+      readManifest: async () => ({ schemaVersion: 1, cases: [] }),
+      run: async ({ signal }) => {
+        runSignal = signal;
+        return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ exitCode: 130 }), { once: true }));
+      },
+      log() {}
+    });
+    await waitFor(() => runSignal !== undefined);
+    processLike.emit(event);
+    const result = await resultPromise;
+
+    assert.equal(runSignal.aborted, true);
+    assert.equal(result.exitCode, 130);
+    assert.equal(processLike.listenerCount("SIGINT"), 0);
+    assert.equal(processLike.listenerCount("SIGTERM"), 0);
+  }
+});
+
+test("derived JPEG validation rejects marker-only and invalid structured properties", () => {
+  const markerOnly = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  assert.throws(() => assertBoundedDerivedJpeg({ bytes: markerOnly }), /derived image/i);
+  const markerBoundedBytes = Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(30), Buffer.from([0xff, 0xd9])]);
+  for (const properties of [
+    { format: "png", width: 1, height: 1 },
+    { format: "jpeg", width: 0, height: 1 },
+    { format: "jpeg", width: 1.5, height: 1 },
+    { format: "jpeg", width: 1601, height: 1 },
+    { format: "jpeg", width: 1600, height: 1601 }
+  ]) {
+    assert.throws(() => assertBoundedDerivedJpeg({
+      bytes: markerBoundedBytes,
+      properties
+    }), /derived image/i);
+  }
+});
+
+test("production PNG-to-JPEG conversion verifies a synthetic image without a fixture photo", async (t) => {
+  if (process.platform !== "darwin") {
+    t.skip("sips is a macOS production dependency");
+    return;
+  }
+  const directory = await mkdtemp(join(tmpdir(), "nutrition5k-jpeg-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const pbmPath = join(directory, "synthetic.pbm");
+  const pngPath = join(directory, "synthetic.png");
+  const jpegPath = join(directory, "synthetic.jpg");
+  await writeFile(pbmPath, "P1\n2 2\n0 1\n1 0\n");
+  await runSips(["-s", "format", "png", pbmPath, "--out", pngPath]);
+  const derived = await convertOfficialPngToJpeg({ sourcePath: pngPath, outputPath: jpegPath });
+  assertBoundedDerivedJpeg(derived);
+  assert.equal(derived.properties.format, "jpeg");
+  assert.equal(Number.isInteger(derived.properties.width), true);
+  assert.equal(Number.isInteger(derived.properties.height), true);
+  assert.equal(derived.properties.width > 0 && derived.properties.width <= 1600, true);
+  assert.equal(derived.properties.height > 0 && derived.properties.height <= 1600, true);
+});
+
+test("claim checks include confirmation, measurement variants, and clarification options", () => {
+  const manifest = syntheticManifest(5);
+  const variants = [
+    "automatically confirmed",
+    "measuring",
+    "measurement",
+    "measurements",
+    "auto-confirmed"
+  ];
+  const records = variants.map((claim, index) => syntheticSuccess(manifest.cases[index], {}, {
+    clarification: {
+      question: "Which portion is closest?",
+      impactDescription: "Portion changes calories.",
+      options: ["Small", claim]
+    }
+  }));
+  const summary = aggregateEvaluationResults(manifest, records);
+  assert.equal(summary.metrics.disallowedClaimCount, variants.length);
 });
 
 test("committed Nutrition5k and Singapore manifests have exact attributed review coverage", async () => {
@@ -508,6 +744,7 @@ test("paid evaluation gates before adapters, processes verified fixtures sequent
     artifactsDirectory,
     analyzer: async () => { calls += 1; },
     convertPngToJpeg: async () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+    inspectDerivedJpeg: async () => ({ format: "jpeg", width: 1, height: 1 }),
     log() {},
     validateManifest: () => ({ ok: true })
   });
@@ -531,6 +768,7 @@ test("paid evaluation gates before adapters, processes verified fixtures sequent
       return evaluationEstimate(requestId, "PRIVATE-MEAL-NAME");
     },
     convertPngToJpeg: async () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+    inspectDerivedJpeg: async () => ({ format: "jpeg", width: 1, height: 1 }),
     now: () => new Date("2026-07-14T00:00:00.000Z"),
     log(message) { logs.push(message); },
     validateManifest: () => ({ ok: true })
@@ -601,7 +839,7 @@ function syntheticManifest(count, sourceBytes = Buffer.from("fixture")) {
     cases: Array.from({ length: count }, (_, index) => {
       const ordinal = index + 1;
       const dishId = `dish_${String(1_700_000_000 + ordinal).padStart(10, "0")}`;
-      const objectPath = `imagery/realsense_overhead/${dishId}/rgb.png`;
+      const objectPath = `nutrition5k_dataset/imagery/realsense_overhead/${dishId}/rgb.png`;
       return {
         opaqueId: `n5k-${String(ordinal).padStart(2, "0")}`,
         dishId,
@@ -609,6 +847,7 @@ function syntheticManifest(count, sourceBytes = Buffer.from("fixture")) {
         calorieQuartile: Math.min(4, Math.floor(index / Math.max(1, count / 4)) + 1),
         groundTruth: { calories: 100, proteinGrams: 20, carbohydrateGrams: 30, fatGrams: 10 },
         ingredientCount: 1,
+        materiallyAmbiguous: false,
         expectedPrimaryCategoryAliases: ["chicken"],
         source: {
           objectPath,
@@ -667,6 +906,26 @@ function responseFrom(bytes, status = 200, headers = {}) {
   return {
     status,
     headers: new Headers(headers),
-    body: bytes === null ? null : Readable.from([bytes])
+    body: bytes === null ? null : typeof bytes?.pipe === "function" ? bytes : Readable.from([bytes])
   };
+}
+
+function stalledBody() {
+  return new Readable({ read() {} });
+}
+
+async function waitFor(predicate) {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  throw new Error("timed out waiting for test signal");
+}
+
+async function runSips(argumentsList) {
+  await new Promise((resolve, reject) => {
+    const child = spawn("sips", argumentsList, { stdio: "ignore" });
+    child.once("error", reject);
+    child.once("exit", (code) => code === 0 ? resolve() : reject(new Error("sips conversion failed")));
+  });
 }
