@@ -46,14 +46,21 @@ final class MemoryAISettingsPreferences: AISettingsPreferences {
 struct AIConsentState: Equatable, Sendable {
     static let currentVersion = 1
     static let currentDisclosureRevision = "ai-meal-photo-disclosure-2026-07-14"
+    static let maximumFutureClockSkew: TimeInterval = 5 * 60
 
     let version: Int
     let acceptedAt: Date
     let disclosureRevision: String
 
-    var isCurrent: Bool {
-        version == Self.currentVersion
+    func isCurrent(at now: Date) -> Bool {
+        let acceptedTimestamp = acceptedAt.timeIntervalSince1970
+        let currentTimestamp = now.timeIntervalSince1970
+        return version == Self.currentVersion
             && disclosureRevision == Self.currentDisclosureRevision
+            && acceptedTimestamp.isFinite
+            && acceptedTimestamp > 0
+            && currentTimestamp.isFinite
+            && acceptedTimestamp <= currentTimestamp + Self.maximumFutureClockSkew
     }
 }
 
@@ -76,11 +83,11 @@ final class AIConsentStore: ObservableObject {
     ) {
         self.preferences = preferences
         self.now = now
-        state = Self.load(from: preferences)
+        state = Self.load(from: preferences, now: now())
     }
 
     var hasCurrentConsent: Bool {
-        state?.isCurrent == true
+        state?.isCurrent(at: now()) == true
     }
 
     func accept() {
@@ -106,19 +113,65 @@ final class AIConsentStore: ObservableObject {
         preferences.removeObject(forKey: Keys.disclosureRevision)
     }
 
-    private static func load(from preferences: any AISettingsPreferences) -> AIConsentState? {
+    private static func load(
+        from preferences: any AISettingsPreferences,
+        now: Date
+    ) -> AIConsentState? {
+        let storedVersion = preferences.object(forKey: Keys.version)
+        let storedTimestamp = preferences.object(forKey: Keys.acceptedAt)
+        let storedRevision = preferences.object(forKey: Keys.disclosureRevision)
+        guard storedVersion != nil || storedTimestamp != nil || storedRevision != nil else {
+            return nil
+        }
         guard
-            let version = preferences.object(forKey: Keys.version) as? NSNumber,
-            let acceptedAt = preferences.object(forKey: Keys.acceptedAt) as? NSNumber,
-            let revision = preferences.object(forKey: Keys.disclosureRevision) as? String
+            let version = strictInteger(storedVersion),
+            let acceptedTimestamp = strictTimestamp(storedTimestamp),
+            let revision = storedRevision as? String
+        else {
+            reset(preferences: preferences)
+            return nil
+        }
+        let loaded = AIConsentState(
+            version: version,
+            acceptedAt: Date(timeIntervalSince1970: acceptedTimestamp),
+            disclosureRevision: revision
+        )
+        guard loaded.isCurrent(at: now) else {
+            reset(preferences: preferences)
+            return nil
+        }
+        return loaded
+    }
+
+    private static func strictInteger(_ value: Any?) -> Int? {
+        guard
+            let number = value as? NSNumber,
+            CFGetTypeID(number) == CFNumberGetTypeID(),
+            !CFNumberIsFloatType(number)
         else {
             return nil
         }
-        return AIConsentState(
-            version: version.intValue,
-            acceptedAt: Date(timeIntervalSince1970: acceptedAt.doubleValue),
-            disclosureRevision: revision
-        )
+        var integer: Int64 = 0
+        guard
+            CFNumberGetValue(number, .sInt64Type, &integer),
+            integer >= Int64(Int.min),
+            integer <= Int64(Int.max)
+        else {
+            return nil
+        }
+        return Int(integer)
+    }
+
+    private static func strictTimestamp(_ value: Any?) -> TimeInterval? {
+        guard
+            let number = value as? NSNumber,
+            CFGetTypeID(number) == CFNumberGetTypeID()
+        else {
+            return nil
+        }
+        let timestamp = number.doubleValue
+        guard timestamp.isFinite, timestamp > 0 else { return nil }
+        return timestamp
     }
 }
 
@@ -138,29 +191,10 @@ enum AIConsentDisclosure {
     ]
 }
 
-struct AIConsentView: View {
-    @ObservedObject var consent: AIConsentStore
-    let onAccept: () -> Void
-    let onDecline: () -> Void
+struct AIConsentDisclosureView: View {
+    let accessibilityIdentifier: String
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVStack(spacing: 1) {
-                    disclosureBand
-                    actionBand
-                }
-                .padding(.bottom, 16)
-            }
-            .background(Color(uiColor: .systemBackground))
-            .navigationTitle("AI photo consent")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.visible, for: .navigationBar)
-        }
-        .preferredColorScheme(.dark)
-    }
-
-    private var disclosureBand: some View {
         VStack(alignment: .leading, spacing: 14) {
             Label("Before OpenAI analysis", systemImage: "hand.raised.fill")
                 .font(.headline)
@@ -186,7 +220,46 @@ struct AIConsentView: View {
         .padding(16)
         .background(Color(uiColor: .secondarySystemBackground))
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("mealCapture.awaitingConsent")
+        .accessibilityIdentifier(accessibilityIdentifier)
+    }
+}
+
+struct AIConsentDetailsView: View {
+    var body: some View {
+        ScrollView {
+            AIConsentDisclosureView(accessibilityIdentifier: "aiSettings.fullDisclosure")
+                .padding(.bottom, 16)
+        }
+        .background(Color(uiColor: .systemBackground))
+        .navigationTitle("AI disclosure")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .preferredColorScheme(.dark)
+    }
+}
+
+struct AIConsentView: View {
+    @ObservedObject var consent: AIConsentStore
+    let onAccept: () -> Void
+    let onDecline: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVStack(spacing: 1) {
+                    AIConsentDisclosureView(
+                        accessibilityIdentifier: "mealCapture.awaitingConsent"
+                    )
+                    actionBand
+                }
+                .padding(.bottom, 16)
+            }
+            .background(Color(uiColor: .systemBackground))
+            .navigationTitle("AI photo consent")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.visible, for: .navigationBar)
+        }
+        .preferredColorScheme(.dark)
     }
 
     private var actionBand: some View {

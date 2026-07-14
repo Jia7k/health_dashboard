@@ -663,6 +663,105 @@ final class MealAnalysisTests: XCTestCase {
         ])
     }
 
+    func testPhotoPreprocessorRejectsOversizedMalformedAndHugeDeclaredSourcesBeforeDecode() throws {
+        let oversizedInput = Data(repeating: 0x41, count: 17)
+        XCTAssertEqual(
+            captureError {
+                try PhotoPreprocessor(maximumEncodedInputBytes: 16).sanitize(oversizedInput)
+            } as? PhotoPreprocessingError,
+            .encodedInputTooLarge
+        )
+        XCTAssertEqual(
+            captureError {
+                try PhotoPreprocessor().sanitize(Data("not an image".utf8))
+            } as? PhotoPreprocessingError,
+            .invalidImage
+        )
+
+        let hugeDimension = try jpegDeclaringDimensions(width: 65_535, height: 8)
+        XCTAssertEqual(
+            captureError {
+                try PhotoPreprocessor(maximumSourceDimension: 16_384).sanitize(hugeDimension)
+            } as? PhotoPreprocessingError,
+            .imageDimensionsTooLarge
+        )
+
+        let hugePixelCount = try jpegDeclaringDimensions(width: 10_000, height: 10_000)
+        XCTAssertEqual(
+            captureError {
+                try PhotoPreprocessor(
+                    maximumSourceDimension: 16_384,
+                    maximumSourcePixelCount: 64_000_000
+                ).sanitize(hugePixelCount)
+            } as? PhotoPreprocessingError,
+            .imageDimensionsTooLarge
+        )
+    }
+
+    func testTemporaryPhotoCopyIsBoundedAndCleanedAfterUseAndFailure() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("task5-photo-copy-\(UUID().uuidString)", isDirectory: true)
+        let sourceDirectory = root.appendingPathComponent("source", isDirectory: true)
+        let destinationDirectory = root.appendingPathComponent("destination", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceDirectory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sourceURL = sourceDirectory.appendingPathComponent("photo.jpg")
+        let sourceData = try metadataRichJPEG(width: 80, height: 40)
+        try sourceData.write(to: sourceURL)
+        let temporary = try TemporaryMealPhotoFile.copying(
+            sourceURL,
+            into: destinationDirectory,
+            maximumEncodedBytes: sourceData.count
+        )
+        let stagedURL = temporary.url
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stagedURL.path))
+
+        let photo = try PhotoPreprocessor().sanitize(.temporaryFile(temporary))
+        XCTAssertGreaterThan(photo.jpegData.count, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagedURL.path))
+
+        let filesBeforeFailure = try FileManager.default.contentsOfDirectory(
+            at: destinationDirectory,
+            includingPropertiesForKeys: nil
+        )
+        XCTAssertEqual(
+            captureError {
+                try TemporaryMealPhotoFile.copying(
+                    sourceURL,
+                    into: destinationDirectory,
+                    maximumEncodedBytes: sourceData.count - 1
+                )
+            } as? PhotoPreprocessingError,
+            .encodedInputTooLarge
+        )
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(
+                at: destinationDirectory,
+                includingPropertiesForKeys: nil
+            ),
+            filesBeforeFailure
+        )
+    }
+
+    func testPhotoPreprocessorObservesCancellationAfterAnActiveEncodeAttempt() async throws {
+        let input = try metadataRichJPEG(width: 640, height: 480)
+        let encoder = BlockingJPEGEncoder()
+        let preprocessor = PhotoPreprocessor(encoder: encoder)
+        let task = Task.detached {
+            try preprocessor.sanitize(input)
+        }
+
+        XCTAssertEqual(encoder.started.wait(timeout: .now() + 3), .success)
+        task.cancel()
+        encoder.release.signal()
+
+        let error = await captureAsyncError { try await task.value }
+        XCTAssertTrue(error is CancellationError)
+        XCTAssertEqual(encoder.attemptCount, 1)
+    }
+
     @MainActor
     func testConsentPersistsVersionTimestampAndRevisionAndCanBeRevoked() throws {
         let preferences = MemoryAISettingsPreferences()
@@ -679,13 +778,67 @@ final class MealAnalysisTests: XCTestCase {
             AIConsentState.currentDisclosureRevision
         )
 
-        let relaunchedStore = AIConsentStore(preferences: preferences)
+        let relaunchedStore = AIConsentStore(preferences: preferences, now: { acceptedAt })
         XCTAssertTrue(relaunchedStore.hasCurrentConsent)
         XCTAssertEqual(relaunchedStore.state, firstStore.state)
 
         relaunchedStore.revoke()
         XCTAssertFalse(relaunchedStore.hasCurrentConsent)
-        XCTAssertNil(AIConsentStore(preferences: preferences).state)
+        XCTAssertNil(AIConsentStore(preferences: preferences, now: { acceptedAt }).state)
+    }
+
+    @MainActor
+    func testConsentFailsClosedAndClearsEveryMalformedOrPartialRecord() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let validVersion = NSNumber(value: AIConsentState.currentVersion)
+        let validTimestamp = NSNumber(value: now.timeIntervalSince1970)
+        let validRevision = AIConsentState.currentDisclosureRevision
+        let corruptRecords: [(version: Any?, timestamp: Any?, revision: Any?)] = [
+            (nil, validTimestamp, validRevision),
+            (validVersion, nil, validRevision),
+            (validVersion, validTimestamp, nil),
+            (NSNumber(value: true), validTimestamp, validRevision),
+            (NSNumber(value: 1.0), validTimestamp, validRevision),
+            (NSNumber(value: 1.5), validTimestamp, validRevision),
+            (NSNumber(value: 2), validTimestamp, validRevision),
+            ("1", validTimestamp, validRevision),
+            (validVersion, NSNumber(value: true), validRevision),
+            (validVersion, "1800000000", validRevision),
+            (validVersion, NSNumber(value: Double.nan), validRevision),
+            (validVersion, NSNumber(value: Double.infinity), validRevision),
+            (validVersion, NSNumber(value: -Double.infinity), validRevision),
+            (validVersion, NSNumber(value: 0), validRevision),
+            (validVersion, NSNumber(value: -1), validRevision),
+            (validVersion, NSNumber(value: now.addingTimeInterval(301).timeIntervalSince1970), validRevision),
+            (validVersion, validTimestamp, "obsolete-disclosure"),
+            (validVersion, validTimestamp, NSNumber(value: 1))
+        ]
+
+        for record in corruptRecords {
+            let preferences = MemoryAISettingsPreferences()
+            setConsentRecord(record, in: preferences)
+
+            let store = AIConsentStore(preferences: preferences, now: { now })
+
+            XCTAssertNil(store.state, "Record should fail closed: \(record)")
+            XCTAssertFalse(store.hasCurrentConsent)
+            for key in consentPreferenceKeys {
+                XCTAssertNil(preferences.object(forKey: key), "Malformed record was not cleared: \(record)")
+            }
+        }
+    }
+
+    @MainActor
+    func testConsentCurrentEvaluationRejectsAStateThatBecomesFutureDated() {
+        let preferences = MemoryAISettingsPreferences()
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        let store = AIConsentStore(preferences: preferences, now: { now })
+        store.accept()
+        XCTAssertTrue(store.hasCurrentConsent)
+
+        now = now.addingTimeInterval(-301)
+
+        XCTAssertFalse(store.hasCurrentConsent)
     }
 
     func testConsentDisclosureNamesTheCompleteNarrowRequestAllowlist() {
@@ -715,23 +868,28 @@ final class MealAnalysisTests: XCTestCase {
 
     @MainActor
     func testNewerPhotoPreparationWinsAndCancellationClearsImageState() async throws {
-        let preprocessor = DelayedPhotoPreprocessor()
+        let preprocessor = CancellationTrackingPhotoPreprocessor()
         let preparation = MealPhotoPreparation(preprocessor: preprocessor)
         let oldInput = Data([0x01])
         let newInput = Data([0x02])
 
         preparation.prepare(oldInput)
+        XCTAssertEqual(preprocessor.started.wait(timeout: .now() + 3), .success)
         preparation.prepare(newInput)
-        try await Task.sleep(for: .milliseconds(250))
+        try await waitUntil { preparation.photo?.jpegData == newInput }
 
         XCTAssertEqual(preparation.photo?.jpegData, newInput)
+        XCTAssertEqual(preprocessor.cancellationCount, 1)
+        XCTAssertEqual(preprocessor.maximumConcurrentCalls, 1)
 
         preparation.prepare(oldInput)
+        XCTAssertEqual(preprocessor.started.wait(timeout: .now() + 3), .success)
         preparation.cancelAndClear()
-        try await Task.sleep(for: .milliseconds(250))
+        try await waitUntil { preprocessor.cancellationCount == 2 }
 
         XCTAssertNil(preparation.photo)
         XCTAssertFalse(preparation.isProcessing)
+        XCTAssertEqual(preprocessor.maximumConcurrentCalls, 1)
     }
 
     @MainActor
@@ -823,6 +981,18 @@ final class MealAnalysisTests: XCTestCase {
             (Data("{".utf8), ["Content-Type": "application/json"]),
             (connectionProbeErrorData(schemaVersion: 2), ["Content-Type": "application/json"]),
             (connectionProbeErrorData(code: "INVALID_REQUEST"), ["Content-Type": "application/json"]),
+            (connectionProbeErrorData(message: "The content type is unsupported."), ["Content-Type": "application/json"]),
+            (connectionProbeErrorData { $0["extra"] = true }, ["Content-Type": "application/json"]),
+            (connectionProbeErrorData {
+                var error = $0["error"] as! [String: Any]
+                error["extra"] = true
+                $0["error"] = error
+            }, ["Content-Type": "application/json"]),
+            (connectionProbeErrorData {
+                var error = $0["error"] as! [String: Any]
+                error.removeValue(forKey: "message")
+                $0["error"] = error
+            }, ["Content-Type": "application/json"]),
             (connectionProbeErrorData(), ["Content-Type": "text/plain"])
         ]
         let tester = URLSessionMealConnectionTester(urlProtocolClass: MealAnalysisURLProtocol.self)
@@ -883,6 +1053,31 @@ final class MealAnalysisTests: XCTestCase {
 
         XCTAssertEqual(error as? AISettingsError, .connectionUnavailable)
         XCTAssertEqual(requestCount.value, 1)
+    }
+
+    @MainActor
+    func testObsoleteConnectionProbeCannotPublishAfterEndpointAndTokenMutation() async throws {
+        let preferences = MemoryAISettingsPreferences()
+        let keychain = RecordingKeychainStore(token: UUID().uuidString)
+        let tester = DelayedMealConnectionTester()
+        let settings = AISettingsStore(
+            preferences: preferences,
+            keychain: keychain,
+            connectionTester: tester
+        )
+        XCTAssertTrue(settings.saveEndpoint("https://example.test/old"))
+        let probe = Task { await settings.testConnection() }
+        await tester.waitUntilStarted()
+
+        XCTAssertTrue(settings.saveEndpoint("https://example.test/new"))
+        XCTAssertTrue(settings.replaceToken(UUID().uuidString))
+        await tester.succeed()
+        await probe.value
+
+        XCTAssertEqual(settings.endpoint?.absoluteString, "https://example.test/new")
+        XCTAssertEqual(settings.statusMessage, "Replacement token saved")
+        XCTAssertNil(settings.errorMessage)
+        XCTAssertFalse(settings.isTestingConnection)
     }
 }
 
@@ -1021,6 +1216,29 @@ private func metadataRichJPEG(width: Int, height: Int) throws -> Data {
     return output as Data
 }
 
+private func jpegDeclaringDimensions(width: Int, height: Int) throws -> Data {
+    precondition((1...65_535).contains(width) && (1...65_535).contains(height))
+    var data = try metadataRichJPEG(width: 16, height: 16)
+    var index = 2
+    while index + 8 < data.count {
+        guard data[index] == 0xff else { break }
+        let marker = data[index + 1]
+        if [0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]
+            .contains(marker) {
+            data[index + 5] = UInt8((height >> 8) & 0xff)
+            data[index + 6] = UInt8(height & 0xff)
+            data[index + 7] = UInt8((width >> 8) & 0xff)
+            data[index + 8] = UInt8(width & 0xff)
+            return data
+        }
+        if marker == 0xd9 || marker == 0xda { break }
+        let length = Int(data[index + 2]) << 8 | Int(data[index + 3])
+        guard length >= 2 else { break }
+        index += length + 2
+    }
+    throw PhotoPreprocessingError.invalidImage
+}
+
 private func imageProperties(_ data: Data) throws -> [CFString: Any] {
     let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
     return try XCTUnwrap(
@@ -1037,15 +1255,50 @@ private func connectionProbeConfiguration() -> MealAnalysisConfiguration {
 
 private func connectionProbeErrorData(
     schemaVersion: Int = 1,
-    code: String = "INVALID_CONTENT_TYPE"
+    code: String = "INVALID_CONTENT_TYPE",
+    message: String = "The request content type is not supported.",
+    mutate: (inout [String: Any]) -> Void = { _ in }
 ) -> Data {
-    try! JSONSerialization.data(withJSONObject: [
+    var object: [String: Any] = [
         "schemaVersion": schemaVersion,
         "error": [
             "code": code,
-            "message": "Synthetic connection probe response"
+            "message": message
         ]
-    ], options: [.sortedKeys])
+    ]
+    mutate(&object)
+    return try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+}
+
+private let consentPreferenceKeys = [
+    "aiMealPhotoConsent.version",
+    "aiMealPhotoConsent.acceptedAt",
+    "aiMealPhotoConsent.disclosureRevision"
+]
+
+private func setConsentRecord(
+    _ record: (version: Any?, timestamp: Any?, revision: Any?),
+    in preferences: MemoryAISettingsPreferences
+) {
+    for (key, value) in zip(
+        consentPreferenceKeys,
+        [record.version, record.timestamp, record.revision]
+    ) where value != nil {
+        preferences.set(value!, forKey: key)
+    }
+}
+
+@MainActor
+private func waitUntil(
+    timeout: Duration = .seconds(3),
+    condition: @escaping @MainActor () -> Bool
+) async throws {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: timeout)
+    while !condition() {
+        if clock.now >= deadline { throw URLError(.timedOut) }
+        try await Task.sleep(for: .milliseconds(10))
+    }
 }
 
 private func testClient(keychain: RecordingKeychainStore) throws -> URLSessionMealAnalysisClient {
@@ -1273,10 +1526,53 @@ private final class OversizedJPEGEncoder: JPEGEncoding, @unchecked Sendable {
     }
 }
 
-private struct DelayedPhotoPreprocessor: PhotoPreprocessing {
-    func sanitize(_ data: Data) throws -> SanitizedMealPhoto {
+private final class BlockingJPEGEncoder: JPEGEncoding, @unchecked Sendable {
+    let started = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var storedAttemptCount = 0
+
+    var attemptCount: Int { lock.withLock { storedAttemptCount } }
+
+    func encode(_ image: CGImage, quality: Double) -> Data? {
+        lock.withLock { storedAttemptCount += 1 }
+        started.signal()
+        _ = release.wait(timeout: .now() + 3)
+        return Data([0xff, 0xd8, 0xff, 0xd9])
+    }
+}
+
+private final class CancellationTrackingPhotoPreprocessor: PhotoPreprocessing, @unchecked Sendable {
+    let started = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var activeCalls = 0
+    private var storedMaximumConcurrentCalls = 0
+    private var storedCancellationCount = 0
+
+    var maximumConcurrentCalls: Int { lock.withLock { storedMaximumConcurrentCalls } }
+    var cancellationCount: Int { lock.withLock { storedCancellationCount } }
+
+    func sanitize(_ input: MealPhotoInput) throws -> SanitizedMealPhoto {
+        let data: Data
+        guard case let .encodedData(encoded) = input else {
+            throw PhotoPreprocessingError.invalidImage
+        }
+        data = encoded
+        lock.withLock {
+            activeCalls += 1
+            storedMaximumConcurrentCalls = max(storedMaximumConcurrentCalls, activeCalls)
+        }
+        defer { lock.withLock { activeCalls -= 1 } }
+
         if data == Data([0x01]) {
-            Thread.sleep(forTimeInterval: 0.15)
+            started.signal()
+            while true {
+                if Task.isCancelled {
+                    lock.withLock { storedCancellationCount += 1 }
+                    throw CancellationError()
+                }
+                Thread.sleep(forTimeInterval: 0.005)
+            }
         }
         return SanitizedMealPhoto(
             jpegData: data,
@@ -1284,6 +1580,29 @@ private struct DelayedPhotoPreprocessor: PhotoPreprocessing {
             pixelHeight: 1,
             mimeType: "image/jpeg"
         )
+    }
+}
+
+private actor DelayedMealConnectionTester: MealConnectionTesting {
+    private var didStart = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private var completion: CheckedContinuation<Void, Error>?
+
+    func test(configuration: MealAnalysisConfiguration) async throws {
+        didStart = true
+        startWaiters.forEach { $0.resume() }
+        startWaiters.removeAll()
+        try await withCheckedThrowingContinuation { completion = $0 }
+    }
+
+    func waitUntilStarted() async {
+        guard !didStart else { return }
+        await withCheckedContinuation { startWaiters.append($0) }
+    }
+
+    func succeed() {
+        completion?.resume()
+        completion = nil
     }
 }
 

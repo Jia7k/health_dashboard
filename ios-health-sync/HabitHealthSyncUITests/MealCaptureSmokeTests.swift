@@ -112,6 +112,34 @@ final class MealCaptureSmokeTests: XCTestCase {
         }
     }
 
+    func testAISettingsOffersCompleteReadOnlyDisclosureBeforeAndAfterConsent() {
+        for hasConsent in [false, true] {
+            let app = launchFixture(resetAIState: true)
+            if hasConsent {
+                openFixturePhoto(in: app)
+                XCTAssertTrue(app.navigationBars["AI photo consent"].waitForExistence(timeout: 5))
+                app.buttons["Allow AI analysis"].tap()
+                app.buttons["Close"].tap()
+            }
+            openAISettings(in: app)
+
+            let review = app.buttons["Review full AI disclosure"]
+            review.scrollToVisible(in: app)
+            XCTAssertTrue(review.isHittable)
+            review.tap()
+            XCTAssertTrue(app.navigationBars["AI disclosure"].waitForExistence(timeout: 3))
+            for disclosure in Self.disclosures {
+                let statement = element(label: disclosure, in: app)
+                statement.scrollToVisible(in: app)
+                XCTAssertTrue(statement.exists, disclosure)
+            }
+            let dataControls = element(label: "Read OpenAI data controls", in: app)
+            dataControls.scrollToVisible(in: app)
+            XCTAssertTrue(dataControls.exists)
+            app.terminate()
+        }
+    }
+
     func testTask5CaptureAndConsentVisualQA() throws {
         try captureVisualQA(suffix: "standard", extraArguments: [])
         try captureVisualQA(
@@ -197,6 +225,26 @@ final class MealCaptureSmokeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["0/500 characters"].exists)
         try app.screenshot().pngRepresentation.write(
             to: URL(fileURLWithPath: "/private/tmp/task5-capture-\(suffix).png")
+        )
+
+        app.buttons["Close"].tap()
+        openAISettings(in: app)
+        try app.screenshot().pngRepresentation.write(
+            to: URL(fileURLWithPath: "/private/tmp/task5-settings-\(suffix).png")
+        )
+        let review = app.buttons["Review full AI disclosure"]
+        review.scrollToVisible(in: app)
+        XCTAssertTrue(review.isHittable)
+        review.tap()
+        XCTAssertTrue(app.navigationBars["AI disclosure"].waitForExistence(timeout: 3))
+        try app.screenshot().pngRepresentation.write(
+            to: URL(fileURLWithPath: "/private/tmp/task5-settings-disclosure-top-\(suffix).png")
+        )
+        let dataControls = element(label: "Read OpenAI data controls", in: app)
+        dataControls.scrollToVisible(in: app)
+        XCTAssertTrue(dataControls.exists)
+        try app.screenshot().pngRepresentation.write(
+            to: URL(fileURLWithPath: "/private/tmp/task5-settings-disclosure-bottom-\(suffix).png")
         )
         app.terminate()
     }

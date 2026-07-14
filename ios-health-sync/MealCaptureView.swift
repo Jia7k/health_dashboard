@@ -1,6 +1,9 @@
+import CoreTransferable
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 enum MealPhotoSourceChoice: Hashable, Sendable {
     case camera
@@ -47,7 +50,23 @@ final class MealPhotoPreparation: ObservableObject {
 
     private let preprocessor: any PhotoPreprocessing
     private var generation: UInt64 = 0
-    private var task: Task<Void, Never>?
+    private var pendingRequest: Request?
+    private var activeWorker: Task<SanitizedMealPhoto, Error>?
+    private var activeWorkerID: UUID?
+    private var activeGeneration: UInt64?
+    private var activeCallbacks: Callbacks?
+    private var completionTask: Task<Void, Never>?
+
+    private struct Request {
+        let input: MealPhotoInput
+        let generation: UInt64
+        let callbacks: Callbacks
+    }
+
+    private struct Callbacks {
+        let onPrepared: () -> Void
+        let onFailure: (Error) -> Void
+    }
 
     init(preprocessor: any PhotoPreprocessing) {
         self.preprocessor = preprocessor
@@ -58,37 +77,110 @@ final class MealPhotoPreparation: ObservableObject {
         onPrepared: @escaping () -> Void = {},
         onFailure: @escaping (Error) -> Void = { _ in }
     ) {
+        prepare(
+            .encodedData(originalData),
+            onPrepared: onPrepared,
+            onFailure: onFailure
+        )
+    }
+
+    func prepare(
+        _ input: MealPhotoInput,
+        onPrepared: @escaping () -> Void = {},
+        onFailure: @escaping (Error) -> Void = { _ in }
+    ) {
         generation &+= 1
-        let activeGeneration = generation
-        task?.cancel()
+        activeWorker?.cancel()
+        activeCallbacks = nil
+        pendingRequest = Request(
+            input: input,
+            generation: generation,
+            callbacks: Callbacks(onPrepared: onPrepared, onFailure: onFailure)
+        )
         photo = nil
         isProcessing = true
+        startPendingRequestIfPossible()
+    }
 
-        task = Task {
-            do {
-                let sanitized = try await Task.detached(priority: .userInitiated) { [preprocessor] in
-                    try preprocessor.sanitize(originalData)
-                }.value
-                guard !Task.isCancelled, generation == activeGeneration else { return }
-                photo = sanitized
-                isProcessing = false
-                task = nil
-                onPrepared()
-            } catch {
-                guard !Task.isCancelled, generation == activeGeneration else { return }
-                isProcessing = false
-                task = nil
-                onFailure(error)
-            }
+    private func startPendingRequestIfPossible() {
+        guard activeWorker == nil, let request = pendingRequest else { return }
+        pendingRequest = nil
+        let workerID = UUID()
+        let input = request.input
+        let requestGeneration = request.generation
+        let worker = Task.detached(priority: .userInitiated) { [preprocessor] in
+            try preprocessor.sanitize(input)
+        }
+        activeWorker = worker
+        activeWorkerID = workerID
+        activeGeneration = requestGeneration
+        activeCallbacks = request.callbacks
+        completionTask = Task { [weak self] in
+            let result = await worker.result
+            self?.finishWorker(workerID, generation: requestGeneration, result: result)
+        }
+    }
+
+    private func finishWorker(
+        _ workerID: UUID,
+        generation requestGeneration: UInt64,
+        result: Result<SanitizedMealPhoto, Error>
+    ) {
+        guard activeWorkerID == workerID else { return }
+        let callbacks = activeCallbacks
+        activeWorker = nil
+        activeWorkerID = nil
+        activeGeneration = nil
+        activeCallbacks = nil
+        completionTask = nil
+
+        if pendingRequest != nil {
+            startPendingRequestIfPossible()
+            return
+        }
+        guard requestGeneration == generation else {
+            isProcessing = false
+            return
+        }
+
+        isProcessing = false
+        switch result {
+        case let .success(sanitized):
+            photo = sanitized
+            callbacks?.onPrepared()
+        case let .failure(error):
+            guard !(error is CancellationError) else { return }
+            callbacks?.onFailure(error)
         }
     }
 
     func cancelAndClear() {
         generation &+= 1
-        task?.cancel()
-        task = nil
+        pendingRequest = nil
+        activeCallbacks = nil
+        activeWorker?.cancel()
         photo = nil
         isProcessing = false
+    }
+
+    deinit {
+        activeWorker?.cancel()
+        completionTask?.cancel()
+    }
+}
+
+private struct BoundedMealPhotoTransfer: Transferable {
+    let file: TemporaryMealPhotoFile
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(
+            importedContentType: .image,
+            shouldAttemptToOpenInPlace: true
+        ) { received in
+            BoundedMealPhotoTransfer(
+                file: try TemporaryMealPhotoFile.copying(received.file)
+            )
+        }
     }
 }
 
@@ -159,13 +251,13 @@ struct MealCaptureView: View {
         )
         .fullScreenCover(isPresented: $showsCamera) {
             MealCameraPicker(
-                onCapture: { image in
+                onCapture: { input in
                     showsCamera = false
-                    guard let data = image.jpegData(compressionQuality: 1) else {
-                        errorMessage = PhotoPreprocessingError.invalidImage.localizedDescription
-                        return
-                    }
-                    startPreparation(data)
+                    startPreparation(input)
+                },
+                onFailure: { error in
+                    showsCamera = false
+                    errorMessage = error.localizedDescription
                 },
                 onCancel: { showsCamera = false }
             )
@@ -370,7 +462,7 @@ struct MealCaptureView: View {
                 errorMessage = "The test photo is unavailable."
                 return
             }
-            startPreparation(fixtureJPEG)
+            startPreparation(.encodedData(fixtureJPEG))
         }
     }
 
@@ -382,12 +474,14 @@ struct MealCaptureView: View {
         loadingTask = Task {
             defer { selectedPhotoItem = nil }
             do {
-                guard let data = try await item.loadTransferable(type: Data.self) else {
+                guard let transfer = try await item.loadTransferable(
+                    type: BoundedMealPhotoTransfer.self
+                ) else {
                     throw PhotoPreprocessingError.invalidImage
                 }
                 guard !Task.isCancelled, sourceGeneration == activeGeneration else { return }
                 preparation.prepare(
-                    data,
+                    .temporaryFile(transfer.file),
                     onPrepared: presentConsentIfNeeded,
                     onFailure: showPreparationError
                 )
@@ -398,13 +492,13 @@ struct MealCaptureView: View {
         }
     }
 
-    private func startPreparation(_ originalData: Data) {
+    private func startPreparation(_ input: MealPhotoInput) {
         sourceGeneration &+= 1
         loadingTask?.cancel()
         loadingTask = nil
         errorMessage = nil
         preparation.prepare(
-            originalData,
+            input,
             onPrepared: presentConsentIfNeeded,
             onFailure: showPreparationError
         )
@@ -442,11 +536,12 @@ struct MealCaptureView: View {
 }
 
 struct MealCameraPicker: UIViewControllerRepresentable {
-    let onCapture: (UIImage) -> Void
+    let onCapture: (MealPhotoInput) -> Void
+    let onFailure: (Error) -> Void
     let onCancel: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onCapture: onCapture, onCancel: onCancel)
+        Coordinator(onCapture: onCapture, onFailure: onFailure, onCancel: onCancel)
     }
 
     func makeUIViewController(context: Context) -> UIImagePickerController {
@@ -460,11 +555,17 @@ struct MealCameraPicker: UIViewControllerRepresentable {
     func updateUIViewController(_: UIImagePickerController, context _: Context) {}
 
     final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-        let onCapture: (UIImage) -> Void
+        let onCapture: (MealPhotoInput) -> Void
+        let onFailure: (Error) -> Void
         let onCancel: () -> Void
 
-        init(onCapture: @escaping (UIImage) -> Void, onCancel: @escaping () -> Void) {
+        init(
+            onCapture: @escaping (MealPhotoInput) -> Void,
+            onFailure: @escaping (Error) -> Void,
+            onCancel: @escaping () -> Void
+        ) {
             self.onCapture = onCapture
+            self.onFailure = onFailure
             self.onCancel = onCancel
         }
 
@@ -472,15 +573,45 @@ struct MealCameraPicker: UIViewControllerRepresentable {
             _: UIImagePickerController,
             didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
         ) {
-            guard let image = info[.originalImage] as? UIImage else {
-                onCancel()
+            if let sourceURL = info[.imageURL] as? URL {
+                do {
+                    onCapture(.temporaryFile(try TemporaryMealPhotoFile.copying(sourceURL)))
+                } catch {
+                    onFailure(error)
+                }
                 return
             }
-            onCapture(image)
+            guard
+                let image = info[.originalImage] as? UIImage,
+                let cgImage = image.cgImage
+            else {
+                onFailure(PhotoPreprocessingError.invalidImage)
+                return
+            }
+            onCapture(.cameraImage(
+                cgImage,
+                orientation: Self.cgOrientation(image.imageOrientation)
+            ))
         }
 
         func imagePickerControllerDidCancel(_: UIImagePickerController) {
             onCancel()
+        }
+
+        private static func cgOrientation(
+            _ orientation: UIImage.Orientation
+        ) -> CGImagePropertyOrientation {
+            switch orientation {
+            case .up: return .up
+            case .upMirrored: return .upMirrored
+            case .down: return .down
+            case .downMirrored: return .downMirrored
+            case .left: return .left
+            case .leftMirrored: return .leftMirrored
+            case .right: return .right
+            case .rightMirrored: return .rightMirrored
+            @unknown default: return .up
+            }
         }
     }
 }

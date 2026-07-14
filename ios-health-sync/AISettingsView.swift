@@ -46,6 +46,7 @@ struct FixtureMealConnectionTester: MealConnectionTesting {
 }
 
 final class URLSessionMealConnectionTester: MealConnectionTesting, @unchecked Sendable {
+    private static let verificationMessage = "The request content type is not supported."
     private let session: URLSession
 
     init(urlProtocolClass: URLProtocol.Type? = nil) {
@@ -120,7 +121,7 @@ final class URLSessionMealConnectionTester: MealConnectionTesting, @unchecked Se
             let decoded = try JSONDecoder().decode(Envelope.self, from: data)
             return decoded.schemaVersion == 1
                 && decoded.error.code == "INVALID_CONTENT_TYPE"
-                && !decoded.error.message.isEmpty
+                && decoded.error.message == Self.verificationMessage
         } catch {
             return false
         }
@@ -149,6 +150,7 @@ final class AISettingsStore: ObservableObject {
     private let preferences: any AISettingsPreferences
     private let keychain: any KeychainStoring
     private let connectionTester: any MealConnectionTesting
+    private var configurationGeneration: UInt64 = 0
 
     init(
         preferences: any AISettingsPreferences,
@@ -181,6 +183,7 @@ final class AISettingsStore: ObservableObject {
         }
         endpoint = validated
         preferences.set(validated.absoluteString, forKey: Self.endpointKey)
+        configurationGeneration &+= 1
         statusMessage = "Endpoint saved"
         errorMessage = nil
         return true
@@ -191,6 +194,7 @@ final class AISettingsStore: ObservableObject {
         do {
             try configuration.saveToken(token)
             hasStoredToken = true
+            configurationGeneration &+= 1
             statusMessage = "Replacement token saved"
             errorMessage = nil
             return true
@@ -206,6 +210,7 @@ final class AISettingsStore: ObservableObject {
         do {
             try configuration.deleteToken()
             hasStoredToken = false
+            configurationGeneration &+= 1
             statusMessage = "Token deleted"
             errorMessage = nil
         } catch {
@@ -217,14 +222,18 @@ final class AISettingsStore: ObservableObject {
 
     func testConnection() async {
         guard canTestConnection, endpoint != nil else { return }
+        let testedGeneration = configurationGeneration
+        let testedConfiguration = configuration
         isTestingConnection = true
         statusMessage = nil
         errorMessage = nil
         defer { isTestingConnection = false }
         do {
-            try await connectionTester.test(configuration: configuration)
+            try await connectionTester.test(configuration: testedConfiguration)
+            guard testedGeneration == configurationGeneration else { return }
             statusMessage = "Endpoint and token verified without starting analysis"
         } catch {
+            guard testedGeneration == configurationGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -344,6 +353,13 @@ struct AISettingsView: View {
                 Label("Read OpenAI data controls", systemImage: "arrow.up.right.square")
                     .frame(minHeight: 44)
             }
+            NavigationLink {
+                AIConsentDetailsView()
+            } label: {
+                Label("Review full AI disclosure", systemImage: "doc.text.magnifyingglass")
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            .accessibilityIdentifier("aiSettings.reviewDisclosure")
             if consent.hasCurrentConsent {
                 Button(role: .destructive) { confirmsConsentRevocation = true } label: {
                     Label("Revoke AI consent", systemImage: "hand.raised.slash")
