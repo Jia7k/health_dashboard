@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer, request as createHttpRequest } from "node:http";
 import { Readable } from "node:stream";
@@ -107,11 +107,18 @@ function request(options = {}) {
   return req;
 }
 
-function response() {
+function response({ closeOnEnd = false } = {}) {
   const headers = new Map();
-  return {
+  const res = new EventEmitter();
+  return Object.assign(res, {
     statusCode: 200,
     body: "",
+    closed: false,
+    destroyed: false,
+    endCalls: 0,
+    finished: false,
+    writableEnded: false,
+    writableFinished: false,
     setHeader(name, value) {
       headers.set(name.toLowerCase(), String(value));
     },
@@ -119,10 +126,19 @@ function response() {
       return headers.get(name.toLowerCase());
     },
     end(chunk = "") {
+      this.endCalls += 1;
       this.body += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
       this.finished = true;
+      this.writableEnded = true;
+      this.writableFinished = true;
+      this.emit("finish");
+      if (closeOnEnd) {
+        this.closed = true;
+        this.destroyed = true;
+        this.emit("close");
+      }
     }
-  };
+  });
 }
 
 function sendHttpRequest(port, payload) {
@@ -443,10 +459,12 @@ test("invalid note, locale, time zone, timestamp, and UUID fields are rejected",
 test("accepted requests pass only allow-listed fields to the analyzer and clear image bytes", async () => {
   let analyzerKeys;
   let imageReference;
+  let analyzerSignal;
   const result = await invoke({}, {
     analyze: async (input) => {
       analyzerKeys = Object.keys(input).sort();
       imageReference = input.image;
+      analyzerSignal = input.signal;
       assert.deepEqual(input.image, JPEG);
       assert.equal(input.requestId, REQUEST_ID);
       return validEstimate();
@@ -455,8 +473,154 @@ test("accepted requests pass only allow-listed fields to the analyzer and clear 
 
   assert.equal(result.res.statusCode, 200);
   assert.deepEqual(result.json, validEstimate());
-  assert.deepEqual(analyzerKeys, ["image", "locale", "mealTimestamp", "note", "requestId", "timeZone"]);
+  assert.deepEqual(analyzerKeys, ["image", "locale", "mealTimestamp", "note", "requestId", "signal", "timeZone"]);
+  assert.ok(analyzerSignal instanceof AbortSignal);
+  assert.equal(analyzerSignal.aborted, false);
   assert.ok(imageReference.every((byte) => byte === 0));
+});
+
+test("req.aborted aborts the exact analyzer signal and clears image bytes", async () => {
+  const req = request();
+  const res = response();
+  let analyzerSignal;
+  let imageReference;
+  let rejectAnalysis;
+  let abortEvents = 0;
+  let signalAnalyzerStarted;
+  const analyzerStarted = new Promise((resolve) => {
+    signalAnalyzerStarted = resolve;
+  });
+  const handler = createMealEstimateHandler(dependencies({
+    analyze: (input) => {
+      analyzerSignal = input.signal;
+      imageReference = input.image;
+      signalAnalyzerStarted();
+      return new Promise((resolve, reject) => {
+        rejectAnalysis = reject;
+        input.signal?.addEventListener("abort", () => {
+          abortEvents += 1;
+          const error = new Error("request cancelled");
+          error.code = "UPSTREAM_TIMEOUT";
+          reject(error);
+        }, { once: true });
+      });
+    }
+  }));
+
+  const pending = handler(req, res);
+  await analyzerStarted;
+  req.aborted = true;
+  req.emit("aborted");
+  if (!analyzerSignal?.aborted) {
+    const error = new Error("release analyzer after missing request cancellation");
+    error.code = "UPSTREAM_TIMEOUT";
+    rejectAnalysis(error);
+  }
+  await pending;
+
+  assert.equal(res.endCalls, 0);
+  assert.equal(res.body, "");
+  assert.ok(analyzerSignal instanceof AbortSignal);
+  assert.equal(analyzerSignal.aborted, true);
+  assert.equal(abortEvents, 1);
+  assert.ok(imageReference.every((byte) => byte === 0));
+  assert.equal(req.listenerCount("aborted"), 0);
+  assert.equal(res.listenerCount("close"), 0);
+});
+
+test("a premature res.close aborts analysis without writing to the closed response", async () => {
+  const req = request();
+  const res = response();
+  const records = [];
+  let analyzerSignal;
+  let imageReference;
+  let rejectAnalysis;
+  let abortEvents = 0;
+  let signalAnalyzerStarted;
+  const analyzerStarted = new Promise((resolve) => {
+    signalAnalyzerStarted = resolve;
+  });
+  const handler = createMealEstimateHandler(dependencies({
+    analyze: (input) => {
+      analyzerSignal = input.signal;
+      imageReference = input.image;
+      signalAnalyzerStarted();
+      return new Promise((resolve, reject) => {
+        rejectAnalysis = reject;
+        input.signal?.addEventListener("abort", () => {
+          abortEvents += 1;
+          const error = new Error("response closed");
+          error.code = "UPSTREAM_TIMEOUT";
+          reject(error);
+        }, { once: true });
+      });
+    },
+    logger: { info(record) { records.push(record); } }
+  }));
+
+  const pending = handler(req, res);
+  await analyzerStarted;
+  res.closed = true;
+  res.destroyed = true;
+  res.emit("close");
+  if (!analyzerSignal?.aborted) {
+    const error = new Error("release analyzer after missing response cancellation");
+    error.code = "UPSTREAM_TIMEOUT";
+    rejectAnalysis(error);
+  }
+  await pending;
+
+  assert.equal(res.endCalls, 0);
+  assert.equal(res.body, "");
+  assert.ok(analyzerSignal instanceof AbortSignal);
+  assert.equal(analyzerSignal.aborted, true);
+  assert.equal(abortEvents, 1);
+  assert.ok(imageReference.every((byte) => byte === 0));
+  assert.equal(req.listenerCount("aborted"), 0);
+  assert.equal(res.listenerCount("close"), 0);
+  assert.equal(records.length, 1);
+  assert.deepEqual(Object.keys(records[0]).sort(), [
+    "latencyMs",
+    "modelIdentifier",
+    "requestId",
+    "responseBytes",
+    "status"
+  ]);
+});
+
+test("a normal completed response close does not cancel analysis and removes listeners", async () => {
+  const req = request();
+  const res = response({ closeOnEnd: true });
+  let analyzerSignal;
+  const handler = createMealEstimateHandler(dependencies({
+    analyze: async (input) => {
+      analyzerSignal = input.signal;
+      return validEstimate();
+    }
+  }));
+
+  await handler(req, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.endCalls, 1);
+  assert.ok(analyzerSignal instanceof AbortSignal);
+  assert.equal(analyzerSignal.aborted, false);
+  assert.equal(req.listenerCount("aborted"), 0);
+  assert.equal(res.listenerCount("close"), 0);
+});
+
+test("response setup failures still remove request lifecycle listeners", async () => {
+  const req = request();
+  const res = response();
+  res.setHeader = () => {
+    throw new Error("response setup failed");
+  };
+  const handler = createMealEstimateHandler(dependencies());
+
+  await assert.rejects(handler(req, res), /response setup failed/);
+
+  assert.equal(req.listenerCount("aborted"), 0);
+  assert.equal(res.listenerCount("close"), 0);
 });
 
 test("unexpected errors return a generic internal error without stack details", async () => {

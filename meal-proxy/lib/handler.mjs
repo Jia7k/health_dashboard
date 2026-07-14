@@ -27,13 +27,24 @@ export function createMealEstimateHandler({
 }) {
   return async function mealEstimateHandler(req, res) {
     const startedAt = Number(now());
+    const controller = new AbortController();
+    const abortAnalysis = () => controller.abort();
+    let responseClosed = Boolean(res.closed || res.destroyed);
+    const handleResponseClose = () => {
+      responseClosed = true;
+      if (!res.writableFinished) abortAnalysis();
+    };
     let requestId = randomUUID();
     let image = null;
     let status = 500;
     let responseBytes = 0;
 
-    setNoStore(res);
+    req.once("aborted", abortAnalysis);
+    res.once("close", handleResponseClose);
+    if (req.aborted || (responseClosed && !res.writableFinished)) abortAnalysis();
+
     try {
+      setNoStore(res);
       if (req.method !== "POST") {
         res.setHeader("Allow", "POST");
         ({ status, responseBytes } = sendError(res, "METHOD_NOT_ALLOWED"));
@@ -56,14 +67,20 @@ export function createMealEstimateHandler({
         error.code = "UPSTREAM_UNAVAILABLE";
         throw error;
       }
-      const result = await analyze(input);
-      ({ status, responseBytes } = sendJson(res, 200, result));
+      const result = await analyze({ ...input, signal: controller.signal });
+      if (canWriteResponse(res, responseClosed, controller.signal)) {
+        ({ status, responseBytes } = sendJson(res, 200, result));
+      }
     } catch (error) {
-      const code = Object.hasOwn(ERROR_DEFINITIONS, error?.code)
-        ? error.code
-        : "INTERNAL_ERROR";
-      ({ status, responseBytes } = sendError(res, code, error?.retryAfterSeconds));
+      if (canWriteResponse(res, responseClosed, controller.signal)) {
+        const code = Object.hasOwn(ERROR_DEFINITIONS, error?.code)
+          ? error.code
+          : "INTERNAL_ERROR";
+        ({ status, responseBytes } = sendError(res, code, error?.retryAfterSeconds));
+      }
     } finally {
+      req.removeListener("aborted", abortAnalysis);
+      res.removeListener("close", handleResponseClose);
       if (image) image.fill(0);
       const finishedAt = Number(now());
       const elapsed = Number.isFinite(startedAt) && Number.isFinite(finishedAt)
@@ -92,6 +109,10 @@ function isMultipartContentType(contentType) {
 
 function setNoStore(res) {
   res.setHeader("Cache-Control", "no-store");
+}
+
+function canWriteResponse(res, responseClosed, signal) {
+  return !signal.aborted && !responseClosed && !res.destroyed && !res.writableEnded;
 }
 
 function sendError(res, code, retryAfterSeconds) {
