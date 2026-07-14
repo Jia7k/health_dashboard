@@ -2,7 +2,7 @@
 
 The Good Day Guild is a private, local-first habit, nutrition, and Apple Health dashboard. The native iPhone app is the primary experience: it opens to Daily Command, tracks meals and Fuel, turns habits into quests, awards XP only for intentional completion, and analyzes Health data for sleep, movement, recovery, and personal trends.
 
-The core iPhone and manual-meal experience is local and works offline without an account or cloud service. The iPhone owns its profile, meals and revisions, quests, completion history, Health-derived dashboard, and cache locally; it does not require the Mac server. The optional photo estimator uses Vercel and OpenAI only after it is configured and explicitly consented to. The separate web app remains available and stores its own data as JSON files on the Mac.
+The core iPhone and manual-meal experience is local and works offline without an account or cloud service. The iPhone owns its profile, meals and revisions, quests, completion history, Health-derived dashboard, and cache locally; it does not require the Mac server. Once an endpoint and token are configured, the settings connection test may send a bearer-authenticated JSON request to Vercel, but sends no photo and cannot invoke OpenAI. Photo analysis and OpenAI use require explicit current consent. The separate web app remains available and stores its own data as JSON files on the Mac.
 
 > **Wellness only:** Nutrition estimates, Fuel, Sleep Score, Recovery Context, stage charts, heart trends, and habit associations are descriptive wellness tools. They are not clinically validated, do not diagnose or assess disease, do not prescribe treatment, and must not be used as medical advice or exercise clearance.
 

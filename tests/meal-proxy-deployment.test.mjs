@@ -125,7 +125,9 @@ test("deployment documentation separates source evidence from paid, account, dep
   assert.match(proxyReadme, /not medical advice or measurements/i);
   assert.match(proxyReadme, /not intentionally retain photos server-side/i);
   assert.match(proxyReadme, /up to 30 days/i);
-  assert.match(rootReadme, /optional photo estimator.*Vercel.*OpenAI.*configured.*consented/is);
+  assert.match(rootReadme, /core iPhone and manual-meal experience.*local.*offline/is);
+  assert.match(rootReadme, /endpoint.*token.*configured.*settings connection test.*bearer-authenticated JSON request.*Vercel.*no photo.*cannot invoke OpenAI/is);
+  assert.match(rootReadme, /photo analysis.*OpenAI.*explicit current consent/is);
 });
 
 test("deployed smoke checker asserts public error envelopes without exposing the bearer token", async () => {
