@@ -126,6 +126,7 @@ export async function runMealModelEvaluation({
   fixturesDirectory = DEFAULT_FIXTURES_DIRECTORY,
   artifactsDirectory = DEFAULT_ARTIFACTS_DIRECTORY,
   analyzer,
+  createClient = createOpenAIClient,
   convertPngToJpeg = convertOfficialPngToJpeg,
   inspectDerivedJpeg = inspectDerivedJpegWithSips,
   now = () => new Date(),
@@ -153,7 +154,7 @@ export async function runMealModelEvaluation({
   await chmod(outputDirectory, 0o700).catch(() => {});
   const temporaryDirectory = await mkdtemp(join(tmpdir(), "meal-evaluation-"));
   const records = [];
-  const activeAnalyzer = analyzer ?? createProductionAnalyzer(env);
+  const activeAnalyzer = analyzer ?? createProductionAnalyzer(env, createClient);
   let interrupted = false;
 
   try {
@@ -365,10 +366,21 @@ function validatePaidRunGate(argv, env) {
   return { ok: true };
 }
 
-function createProductionAnalyzer(env) {
+function createProductionAnalyzer(env, createClient) {
+  return createOpenAIMealAnalyzer({
+    client: createClient({
+      apiKey: env.OPENAI_API_KEY,
+      maxRetries: 0,
+      logLevel: "off"
+    }),
+    model: env.OPENAI_MODEL
+  });
+}
+
+function createOpenAIClient(options) {
   const require = createRequire(new URL("../meal-proxy/package.json", import.meta.url));
   const OpenAI = require("openai").default;
-  return createOpenAIMealAnalyzer({ client: new OpenAI({ apiKey: env.OPENAI_API_KEY }), model: env.OPENAI_MODEL });
+  return new OpenAI(options);
 }
 
 export async function convertOfficialPngToJpeg({ sourcePath, outputPath, signal }) {

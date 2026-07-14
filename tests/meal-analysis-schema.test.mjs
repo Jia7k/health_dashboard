@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -29,6 +30,7 @@ import {
 } from "../scripts/fetch-nutrition5k-fixtures.mjs";
 
 const REQUEST_ID = "6f14d0fe-3c0e-4a22-bac2-a79ce17d4311";
+const OpenAI = createRequire(new URL("../meal-proxy/package.json", import.meta.url))("openai").default;
 
 function validEstimate() {
   return {
@@ -772,6 +774,100 @@ test("fixture retrieval is license-gated, validates every redirect, and cleans p
   const skipped = await fetchNutrition5kFixtures({ manifest, destination, acceptLicense: true, transport, log() {}, allowTemporaryDestination: true, validateManifest: () => ({ ok: true }) });
   assert.deepEqual(skipped, { downloaded: 0, verifiedExisting: 1 });
   assert.equal(requests, 1);
+});
+
+test("production evaluator suppresses inherited OpenAI debug logs without changing client or model configuration", { concurrency: false }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "nutrition5k-evaluation-logging-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const fixturesDirectory = join(directory, "images");
+  const artifactsDirectory = join(directory, "artifacts");
+  const sourceBytes = Buffer.from("private-source-fixture");
+  const derivedBytes = syntheticJpegBytes();
+  const manifest = syntheticManifest(1, sourceBytes);
+  const configuredModel = "verbatim-evaluator-model";
+  const privateOutput = "PRIVATE-MODEL-OUTPUT";
+  await mkdir(fixturesDirectory, { recursive: true });
+  await writeFile(join(fixturesDirectory, "n5k-01.png"), sourceBytes);
+
+  const sdkLogs = [];
+  const logger = Object.fromEntries(["debug", "info", "warn", "error"].map((level) => [
+    level,
+    (...values) => sdkLogs.push([level, ...values])
+  ]));
+  const originalConsoleMethods = Object.fromEntries(
+    Object.keys(logger).map((level) => [level, console[level]])
+  );
+  const originalFetch = globalThis.fetch;
+  const originalOpenAILog = process.env.OPENAI_LOG;
+  let requestBody;
+  let requests = 0;
+  const transport = async (_url, options) => {
+    requests += 1;
+    requestBody = JSON.parse(options.body);
+    const context = JSON.parse(requestBody.input[0].content[0].text);
+    const estimate = evaluationEstimate(context.requestId, privateOutput);
+    return new Response(JSON.stringify({
+      id: "resp_evaluator_test",
+      object: "response",
+      status: "completed",
+      output: [{
+        id: "msg_evaluator_test",
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: JSON.stringify(estimate), annotations: [] }]
+      }]
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    for (const [level, method] of Object.entries(originalConsoleMethods)) console[level] = method;
+    if (originalOpenAILog === undefined) delete process.env.OPENAI_LOG;
+    else process.env.OPENAI_LOG = originalOpenAILog;
+  });
+  globalThis.fetch = transport;
+  for (const [level, method] of Object.entries(logger)) console[level] = method;
+  process.env.OPENAI_LOG = "debug";
+
+  const clientOptions = [];
+  const result = await runMealModelEvaluation({
+    argv: ["--confirm-paid-run"],
+    env: {
+      OPENAI_API_KEY: "unit-test-key",
+      OPENAI_LOG: "debug",
+      OPENAI_MODEL: configuredModel
+    },
+    manifest,
+    fixturesDirectory,
+    artifactsDirectory,
+    createClient: (options) => {
+      clientOptions.push(options);
+      return new OpenAI({ ...options, fetch: transport, logger });
+    },
+    convertPngToJpeg: async () => derivedBytes,
+    inspectDerivedJpeg: async () => ({ format: "jpeg", width: 1, height: 1 }),
+    now: () => new Date("2026-07-15T00:00:00.000Z"),
+    log() {},
+    validateManifest: () => ({ ok: true })
+  });
+
+  assert.equal(result.exitCode, 1);
+  assert.equal(requests, 1);
+  assert.equal(requestBody.model, configuredModel);
+  const serializedLogs = JSON.stringify(sdkLogs);
+  for (const [label, material] of [
+    ["fixture image", derivedBytes.toString("base64")],
+    ["analysis prompt", "Analyze the meal using only the visible image"],
+    ["model output", privateOutput]
+  ]) {
+    assert.equal(serializedLogs.includes(material), false, `${label} reached the SDK logger`);
+  }
+  assert.deepEqual(clientOptions, [{
+    apiKey: "unit-test-key",
+    maxRetries: 0,
+    logLevel: "off"
+  }]);
 });
 
 test("paid evaluation gates before adapters, processes verified fixtures sequentially, and writes de-identified artifacts", async (t) => {
