@@ -142,9 +142,6 @@ private final class FixtureFailingPendingMealDraftStore: PendingMealDraftStoring
 
 @MainActor
 struct AppLaunchDependencies {
-    private static let fixtureAIPreferencesSuite = "com.local.HabitHealthSync.fixture.ai"
-    private static let fixtureAIKeychainService = "com.local.HabitHealthSync.fixture.ai"
-
     let container: ModelContainer
     let health: any HealthDataProviding
     let nutritionHealth: any NutritionHealthProviding
@@ -162,7 +159,14 @@ struct AppLaunchDependencies {
 
     static func make(
         launchArguments: [String],
-        liveHealth: () -> any HealthDataProviding = { HealthKitClient() }
+        liveHealth: () -> any HealthDataProviding = { HealthKitClient() },
+        liveAIPreferences: () -> any AISettingsPreferences = {
+            UserDefaultsAISettingsPreferences()
+        },
+        liveAIKeychain: () -> any KeychainStoring = { KeychainStore() },
+        liveAIConnectionTester: () -> any MealConnectionTesting = {
+            URLSessionMealConnectionTester()
+        }
     ) -> AppLaunchDependencies {
         TemporaryMealPhotoFile.scavengeStaleFiles()
         let fixturePhotoMode = launchArguments.contains("-FixtureMealPhoto")
@@ -172,8 +176,10 @@ struct AppLaunchDependencies {
             || launchArguments.contains("-FixtureNoDashboard")
             || fixturePhotoMode
         let aiDependencies = makeAIDependencies(
-            launchArguments: launchArguments,
-            fixtureMode: fixtureMode
+            fixtureMode: fixtureMode,
+            livePreferences: liveAIPreferences,
+            liveKeychain: liveAIKeychain,
+            liveConnectionTester: liveAIConnectionTester
         )
         let fixtureMealPhoto = fixturePhotoMode ? FixtureMealPhoto.makeJPEG() : nil
 
@@ -281,40 +287,23 @@ struct AppLaunchDependencies {
     }
 
     private static func makeAIDependencies(
-        launchArguments: [String],
-        fixtureMode: Bool
+        fixtureMode: Bool,
+        livePreferences: () -> any AISettingsPreferences,
+        liveKeychain: () -> any KeychainStoring,
+        liveConnectionTester: () -> any MealConnectionTesting
     ) -> (consent: AIConsentStore, settings: AISettingsStore) {
         let preferences: any AISettingsPreferences
         let keychain: any KeychainStoring
         let connectionTester: any MealConnectionTesting
 
         if fixtureMode {
-            guard let defaults = UserDefaults(suiteName: fixtureAIPreferencesSuite) else {
-                fatalError("Unable to create the fixture AI preferences store.")
-            }
-            preferences = UserDefaultsAISettingsPreferences(defaults: defaults)
-            keychain = NamespacedKeychainStore(
-                base: KeychainStore(),
-                service: fixtureAIKeychainService
-            )
+            preferences = MemoryAISettingsPreferences()
+            keychain = MemoryKeychainStore()
             connectionTester = FixtureMealConnectionTester()
-            if launchArguments.contains("-FixtureMealPhoto"),
-               launchArguments.contains("-ResetFixtureStore") {
-                AIConsentStore.reset(preferences: preferences)
-                AISettingsStore.reset(preferences: preferences)
-                do {
-                    try MealAnalysisConfiguration(
-                        endpoint: URL(string: "https://configuration.invalid")!,
-                        keychain: keychain
-                    ).deleteToken()
-                } catch {
-                    fatalError("Unable to reset the fixture AI token.")
-                }
-            }
         } else {
-            preferences = UserDefaultsAISettingsPreferences()
-            keychain = KeychainStore()
-            connectionTester = URLSessionMealConnectionTester()
+            preferences = livePreferences()
+            keychain = liveKeychain()
+            connectionTester = liveConnectionTester()
         }
 
         return (

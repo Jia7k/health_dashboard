@@ -1165,6 +1165,70 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertNil(keychain.storedString)
     }
 
+    @MainActor
+    func testAISettingsTokenFailuresNeverExposeRawStoreErrors() {
+        let replaceStore = AISettingsStore(
+            preferences: MemoryAISettingsPreferences(),
+            keychain: FailingAISettingsKeychain(failure: .set)
+        )
+
+        XCTAssertFalse(replaceStore.replaceToken("replacement-token"))
+        XCTAssertEqual(
+            replaceStore.errorMessage,
+            "The replacement token could not be saved. Try again."
+        )
+        XCTAssertFalse(replaceStore.errorMessage?.contains(SentinelAISettingsError.text) == true)
+
+        let deleteStore = AISettingsStore(
+            preferences: MemoryAISettingsPreferences(),
+            keychain: FailingAISettingsKeychain(token: "stored-token", failure: .delete)
+        )
+        XCTAssertTrue(deleteStore.hasStoredToken)
+
+        deleteStore.deleteToken()
+
+        XCTAssertTrue(deleteStore.hasStoredToken)
+        XCTAssertEqual(
+            deleteStore.errorMessage,
+            "The stored token could not be deleted. Try again."
+        )
+        XCTAssertFalse(deleteStore.errorMessage?.contains(SentinelAISettingsError.text) == true)
+    }
+
+    @MainActor
+    func testAISettingsConnectionFailuresUseOnlyCuratedPublicMessages() async {
+        let cases: [(AISettingsConnectionFailure, String)] = [
+            (
+                .raw,
+                "The connection could not be tested. Try again."
+            ),
+            (
+                .rejected,
+                "The endpoint rejected the stored token. Replace the token and try again."
+            ),
+            (
+                .unavailable,
+                "The endpoint could not be reached. Check the URL and try again."
+            )
+        ]
+
+        for (failure, expectedMessage) in cases {
+            let settings = AISettingsStore(
+                preferences: MemoryAISettingsPreferences(),
+                keychain: RecordingKeychainStore(token: "stored-token"),
+                connectionTester: FailingAISettingsConnectionTester(failure: failure)
+            )
+            XCTAssertTrue(settings.saveEndpoint("https://example.test/api/meal-estimate"))
+
+            await settings.testConnection()
+
+            XCTAssertEqual(settings.errorMessage, expectedMessage, "Failure: \(failure)")
+            XCTAssertFalse(settings.errorMessage?.contains(SentinelAISettingsError.text) == true)
+            XCTAssertNil(settings.statusMessage)
+            XCTAssertFalse(settings.isTestingConnection)
+        }
+    }
+
     func testConnectionProbeUsesAuthenticatedJSONPostWithoutPhotoOrMultipart() async throws {
         let token = UUID().uuidString
         let keychain = RecordingKeychainStore(token: token)
@@ -1581,6 +1645,105 @@ final class MealAnalysisTests: XCTestCase {
         }
     }
 
+    func testProcessLocalAIStoresRetainValuesWithoutSharingAcrossInstances() throws {
+        let firstPreferences = MemoryAISettingsPreferences()
+        let firstKeychain = MemoryKeychainStore()
+        let secondPreferences = MemoryAISettingsPreferences()
+        let secondKeychain = MemoryKeychainStore()
+
+        firstPreferences.set("https://fixture.example.test/api/meal-estimate", forKey: "endpoint")
+        try firstKeychain.set(
+            Data("fixture-token".utf8),
+            service: MealAnalysisConfiguration.service,
+            account: MealAnalysisConfiguration.account
+        )
+
+        XCTAssertEqual(
+            firstPreferences.object(forKey: "endpoint") as? String,
+            "https://fixture.example.test/api/meal-estimate"
+        )
+        XCTAssertEqual(
+            try firstKeychain.data(
+                service: MealAnalysisConfiguration.service,
+                account: MealAnalysisConfiguration.account
+            ),
+            Data("fixture-token".utf8)
+        )
+        XCTAssertNil(secondPreferences.object(forKey: "endpoint"))
+        XCTAssertNil(try secondKeychain.data(
+            service: MealAnalysisConfiguration.service,
+            account: MealAnalysisConfiguration.account
+        ))
+    }
+
+    @MainActor
+    func testFixtureAIDependenciesIgnorePersistentStoresAndSeedFreshMemoryState() throws {
+        let persistentPreferences = RecordingAISettingsPreferences(values: [
+            "aiMealPhoto.endpoint": "https://persistent.example.test/api/meal-estimate",
+            "aiMealPhotoConsent.version": AIConsentState.currentVersion,
+            "aiMealPhotoConsent.acceptedAt": Date().timeIntervalSince1970,
+            "aiMealPhotoConsent.disclosureRevision": AIConsentState.currentDisclosureRevision
+        ])
+        let persistentKeychain = RecordingKeychainStore(token: "persistent-token")
+        var preferencesConstructions = 0
+        var keychainConstructions = 0
+
+        let first = AppLaunchDependencies.make(
+            launchArguments: ["-FixtureMealPhoto", "-ResetFixtureStore", "-DisableNetwork"],
+            liveAIPreferences: {
+                preferencesConstructions += 1
+                return persistentPreferences
+            },
+            liveAIKeychain: {
+                keychainConstructions += 1
+                return persistentKeychain
+            }
+        )
+
+        XCTAssertEqual(preferencesConstructions, 0)
+        XCTAssertEqual(keychainConstructions, 0)
+        XCTAssertEqual(persistentPreferences.readCount, 0)
+        XCTAssertEqual(persistentPreferences.writeCount, 0)
+        XCTAssertEqual(persistentKeychain.readCount, 0)
+        XCTAssertEqual(persistentKeychain.writeCount, 0)
+        XCTAssertNil(first.aiSettings.endpoint)
+        XCTAssertFalse(first.aiSettings.hasStoredToken)
+        XCTAssertFalse(first.consentStore.hasCurrentConsent)
+
+        XCTAssertTrue(first.aiSettings.saveEndpoint("https://fixture.example.test/api/meal-estimate"))
+        XCTAssertTrue(first.aiSettings.replaceToken("fixture-token"))
+        first.consentStore.accept()
+        XCTAssertTrue(first.aiSettings.hasStoredToken)
+        XCTAssertTrue(first.consentStore.hasCurrentConsent)
+
+        let second = AppLaunchDependencies.make(
+            launchArguments: ["-FixtureMealPhoto", "-ResetFixtureStore", "-DisableNetwork"],
+            liveAIPreferences: {
+                preferencesConstructions += 1
+                return persistentPreferences
+            },
+            liveAIKeychain: {
+                keychainConstructions += 1
+                return persistentKeychain
+            }
+        )
+
+        XCTAssertNil(second.aiSettings.endpoint)
+        XCTAssertFalse(second.aiSettings.hasStoredToken)
+        XCTAssertFalse(second.consentStore.hasCurrentConsent)
+        XCTAssertEqual(preferencesConstructions, 0)
+        XCTAssertEqual(keychainConstructions, 0)
+        XCTAssertEqual(persistentPreferences.readCount, 0)
+        XCTAssertEqual(persistentPreferences.writeCount, 0)
+        XCTAssertEqual(persistentKeychain.readCount, 0)
+        XCTAssertEqual(persistentKeychain.writeCount, 0)
+        XCTAssertEqual(persistentKeychain.storedString, "persistent-token")
+        XCTAssertEqual(
+            persistentPreferences.storedValue(forKey: "aiMealPhoto.endpoint") as? String,
+            "https://persistent.example.test/api/meal-estimate"
+        )
+    }
+
     @MainActor
     func testDraftValidationRejectsUUIDEstimateNoteImageAndPrivateErrorCorruption() throws {
         let container = try AppModelContainer.makeInMemory()
@@ -1831,6 +1994,38 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertEqual(
             MealDraftPublicMessage.captureError(rawError),
             MealDraftPublicMessage.photoFailure
+        )
+    }
+
+    func testMealReviewNavigationBarDeclaresOpaqueSystemBackground() throws {
+        let iosDirectory = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let source = try String(
+            contentsOf: iosDirectory.appendingPathComponent("MealReviewView.swift"),
+            encoding: .utf8
+        )
+
+        XCTAssertTrue(source.contains(
+            ".toolbarBackground(Color(uiColor: .systemBackground), for: .navigationBar)"
+        ))
+        XCTAssertTrue(source.contains(".toolbarBackground(.visible, for: .navigationBar)"))
+        XCTAssertTrue(source.contains(".toolbarColorScheme(.dark, for: .navigationBar)"))
+    }
+
+    func testMealReviewNavigationBarDeclaresExplicitHighContrastContent() throws {
+        let iosDirectory = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let source = try String(
+            contentsOf: iosDirectory.appendingPathComponent("MealReviewView.swift"),
+            encoding: .utf8
+        )
+
+        XCTAssertTrue(source.contains("ToolbarItem(placement: .principal)"))
+        XCTAssertEqual(
+            source.components(separatedBy: ".foregroundStyle(.white)").count - 1,
+            2
         )
     }
 
@@ -2454,6 +2649,7 @@ private final class RecordingKeychainStore: KeychainStoring, @unchecked Sendable
     private let lock = NSLock()
     private var storedData: Data?
     private var storedReadCount = 0
+    private var storedWriteCount = 0
     private var storedService: String?
     private var storedAccount: String?
 
@@ -2462,6 +2658,7 @@ private final class RecordingKeychainStore: KeychainStoring, @unchecked Sendable
     }
 
     var readCount: Int { lock.withLock { storedReadCount } }
+    var writeCount: Int { lock.withLock { storedWriteCount } }
     var lastService: String? { lock.withLock { storedService } }
     var lastAccount: String? { lock.withLock { storedAccount } }
     var storedString: String? {
@@ -2481,6 +2678,7 @@ private final class RecordingKeychainStore: KeychainStoring, @unchecked Sendable
 
     func set(_ data: Data, service: String, account: String) throws {
         lock.withLock {
+            storedWriteCount += 1
             storedData = data
             storedService = service
             storedAccount = account
@@ -2489,9 +2687,94 @@ private final class RecordingKeychainStore: KeychainStoring, @unchecked Sendable
 
     func delete(service: String, account: String) throws {
         lock.withLock {
+            storedWriteCount += 1
             storedData = nil
             storedService = service
             storedAccount = account
+        }
+    }
+}
+
+private final class RecordingAISettingsPreferences: AISettingsPreferences {
+    private var values: [String: Any]
+    private(set) var readCount = 0
+    private(set) var writeCount = 0
+
+    init(values: [String: Any] = [:]) {
+        self.values = values
+    }
+
+    func object(forKey key: String) -> Any? {
+        readCount += 1
+        return values[key]
+    }
+
+    func set(_ value: Any, forKey key: String) {
+        writeCount += 1
+        values[key] = value
+    }
+
+    func removeObject(forKey key: String) {
+        writeCount += 1
+        values.removeValue(forKey: key)
+    }
+
+    func storedValue(forKey key: String) -> Any? {
+        values[key]
+    }
+}
+
+private enum SentinelAISettingsError: Error, LocalizedError, Sendable {
+    static let text = "RAW_PRIVATE_SETTINGS_SENTINEL_user@example.test"
+    case failure
+
+    var errorDescription: String? { Self.text }
+}
+
+private final class FailingAISettingsKeychain: KeychainStoring, @unchecked Sendable {
+    enum FailurePoint {
+        case set
+        case delete
+    }
+
+    private let token: String?
+    private let failure: FailurePoint
+
+    init(token: String? = nil, failure: FailurePoint) {
+        self.token = token
+        self.failure = failure
+    }
+
+    func data(service _: String, account _: String) throws -> Data? {
+        token.map { Data($0.utf8) }
+    }
+
+    func set(_: Data, service _: String, account _: String) throws {
+        if failure == .set { throw SentinelAISettingsError.failure }
+    }
+
+    func delete(service _: String, account _: String) throws {
+        if failure == .delete { throw SentinelAISettingsError.failure }
+    }
+}
+
+private enum AISettingsConnectionFailure: Sendable {
+    case raw
+    case rejected
+    case unavailable
+}
+
+private struct FailingAISettingsConnectionTester: MealConnectionTesting {
+    let failure: AISettingsConnectionFailure
+
+    func test(configuration _: MealAnalysisConfiguration) async throws {
+        switch failure {
+        case .raw:
+            throw SentinelAISettingsError.failure
+        case .rejected:
+            throw AISettingsError.connectionRejected
+        case .unavailable:
+            throw AISettingsError.connectionUnavailable
         }
     }
 }

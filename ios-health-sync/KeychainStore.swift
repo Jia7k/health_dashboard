@@ -7,6 +7,32 @@ protocol KeychainStoring: Sendable {
     func delete(service: String, account: String) throws
 }
 
+final class MemoryKeychainStore: KeychainStoring, @unchecked Sendable {
+    private struct Coordinate: Hashable {
+        let service: String
+        let account: String
+    }
+
+    private let lock = NSLock()
+    private var values: [Coordinate: Data] = [:]
+
+    func data(service: String, account: String) throws -> Data? {
+        lock.withLock { values[Coordinate(service: service, account: account)] }
+    }
+
+    func set(_ data: Data, service: String, account: String) throws {
+        lock.withLock {
+            values[Coordinate(service: service, account: account)] = data
+        }
+    }
+
+    func delete(service: String, account: String) throws {
+        lock.withLock {
+            _ = values.removeValue(forKey: Coordinate(service: service, account: account))
+        }
+    }
+}
+
 enum KeychainStoreError: Error, Equatable, Sendable {
     case unexpectedResult
     case unexpectedStatus(OSStatus)

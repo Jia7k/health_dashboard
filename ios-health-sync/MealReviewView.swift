@@ -58,10 +58,18 @@ struct MealReviewView: View {
             .background(Color(uiColor: .systemBackground))
             .navigationTitle("Review Estimate")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Color(uiColor: .systemBackground), for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text("Review Estimate")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                }
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", action: cancelReview)
+                        .foregroundStyle(.white)
                 }
             }
         }

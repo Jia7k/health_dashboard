@@ -1,29 +1,12 @@
 import Foundation
 import SwiftUI
 
-struct NamespacedKeychainStore: KeychainStoring {
-    let base: any KeychainStoring
-    let service: String
-
-    func data(service _: String, account: String) throws -> Data? {
-        try base.data(service: service, account: account)
-    }
-
-    func set(_ data: Data, service _: String, account: String) throws {
-        try base.set(data, service: service, account: account)
-    }
-
-    func delete(service _: String, account: String) throws {
-        try base.delete(service: service, account: account)
-    }
-}
-
 enum AISettingsError: Error, Equatable, LocalizedError, Sendable {
     case invalidEndpoint
     case connectionRejected
     case connectionUnavailable
 
-    var errorDescription: String? {
+    var publicMessage: String {
         switch self {
         case .invalidEndpoint:
             return "Enter a valid HTTPS endpoint."
@@ -31,6 +14,31 @@ enum AISettingsError: Error, Equatable, LocalizedError, Sendable {
             return "The endpoint rejected the stored token. Replace the token and try again."
         case .connectionUnavailable:
             return "The endpoint could not be reached. Check the URL and try again."
+        }
+    }
+
+    var errorDescription: String? { publicMessage }
+}
+
+enum AISettingsPublicMessage {
+    static let tokenSaveFailure = "The replacement token could not be saved. Try again."
+    static let tokenDeleteFailure = "The stored token could not be deleted. Try again."
+    static let connectionFailure = "The connection could not be tested. Try again."
+
+    static func connectionError(_ error: Error) -> String {
+        if let settingsError = error as? AISettingsError {
+            return settingsError.publicMessage
+        }
+        guard let analysisError = error as? MealAnalysisError else {
+            return connectionFailure
+        }
+        switch analysisError {
+        case .accessTokenMissing, .authenticationRequired:
+            return AISettingsError.connectionRejected.publicMessage
+        case .rateLimited, .timedOut, .unavailable:
+            return AISettingsError.connectionUnavailable.publicMessage
+        default:
+            return connectionFailure
         }
     }
 }
@@ -339,7 +347,7 @@ final class AISettingsStore: ObservableObject {
     func saveEndpoint(_ text: String) -> Bool {
         guard let validated = Self.validatedEndpoint(text) else {
             statusMessage = nil
-            errorMessage = AISettingsError.invalidEndpoint.localizedDescription
+            errorMessage = AISettingsError.invalidEndpoint.publicMessage
             return false
         }
         endpoint = validated
@@ -362,7 +370,7 @@ final class AISettingsStore: ObservableObject {
         } catch {
             refreshTokenPresence()
             statusMessage = nil
-            errorMessage = error.localizedDescription
+            errorMessage = AISettingsPublicMessage.tokenSaveFailure
             return false
         }
     }
@@ -377,7 +385,7 @@ final class AISettingsStore: ObservableObject {
         } catch {
             refreshTokenPresence()
             statusMessage = nil
-            errorMessage = error.localizedDescription
+            errorMessage = AISettingsPublicMessage.tokenDeleteFailure
         }
     }
 
@@ -395,7 +403,7 @@ final class AISettingsStore: ObservableObject {
             statusMessage = "Endpoint and token verified without starting analysis"
         } catch {
             guard testedGeneration == configurationGeneration else { return }
-            errorMessage = error.localizedDescription
+            errorMessage = AISettingsPublicMessage.connectionError(error)
         }
     }
 
