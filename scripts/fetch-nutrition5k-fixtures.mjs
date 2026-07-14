@@ -347,7 +347,7 @@ async function hasExpectedHash(path, expected, signal, hashReadStream) {
   }
   throwIfAborted(signal);
   const digest = createHash("sha256");
-  for await (const chunk of hashReadStream(path)) {
+  for await (const chunk of hashReadStream(path, { signal })) {
     throwIfAborted(signal);
     digest.update(chunk);
     throwIfAborted(signal);

@@ -196,28 +196,39 @@ export async function runMealModelEvaluation({
       records.push(record);
       await writeDeidentifiedRecords(outputDirectory, manifest, records);
       log(`Evaluated case ${index + 1}/${fixtures.length} (${fixture.opaqueId}).`);
+      if (signal?.aborted) {
+        interrupted = true;
+        break;
+      }
     }
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });
   }
 
+  if (signal?.aborted) interrupted = true;
   const summary = aggregateEvaluationResults(manifest, records);
-  const promotion = interrupted ? { passed: false, failedThresholds: ["interrupted"] } : evaluatePromotion(summary);
+  let promotion = interrupted ? { passed: false, failedThresholds: ["interrupted"] } : evaluatePromotion(summary);
   const summaryPath = join(outputDirectory, "summary.json");
-  await writePrivateJson(summaryPath, {
+  const writeSummary = () => writePrivateJson(summaryPath, {
     kind: "nutrition5k_internal_regression_summary",
     completed: !interrupted,
     promotion,
     counts: summary.counts,
     metrics: summary.metrics
   });
-  if (promotion.passed) {
+  await writeSummary();
+  if (signal?.aborted && !interrupted) {
+    interrupted = true;
+    promotion = { passed: false, failedThresholds: ["interrupted"] };
+    await writeSummary();
+  }
+  if (promotion.passed && !signal?.aborted) {
     await writePrivateJson(join(outputDirectory, "promotion-passed.json"), {
       kind: "internal_regression_thresholds_passed",
       completed: true
     });
   }
-  return { exitCode: interrupted ? 130 : promotion.passed ? 0 : 1, summaryPath, outputDirectory, promotion };
+  return { exitCode: interrupted || signal?.aborted ? 130 : promotion.passed ? 0 : 1, summaryPath, outputDirectory, promotion };
 }
 
 function classifyFixtureResult(fixture, record, duplicateOpaqueIds) {
@@ -269,7 +280,7 @@ function containsDisallowedClaim(estimate) {
     estimate.clarification?.impactDescription,
     ...(estimate.clarification?.options ?? [])
   ].filter(Boolean).join(" ");
-  return /\b(?:auto[-\s]?confirm(?:ed|s|ation)?|automatic(?:ally)?\s+confirm(?:ed|s|ation)?|measure|measured|measuring|measurement|measurements|exact(?:ly)?\s+(?:measured|calories?))\b/i.test(text);
+  return /\b(?:auto(?:matic(?:ally)?|mated)?[-\s]?confirm(?:ing|ed|s|ation|ations)?|measur(?:e|es|ed|ing|ement|ements)|exact(?:ly)?\s+(?:measured|calories?))\b/i.test(text);
 }
 
 function normalizeCategory(value) {

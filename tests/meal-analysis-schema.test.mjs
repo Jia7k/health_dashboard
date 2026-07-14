@@ -576,13 +576,16 @@ test("fixture retrieval observes pre-abort and hash-read aborts for matching exi
   await assert.rejects(fetchNutrition5kFixtures({
     ...options,
     signal: duringHash.signal,
-    hashReadStream: () => new Readable({
-      read() {
-        this.push(sourceBytes);
-        duringHash.abort();
-        this.push(null);
-      }
-    })
+    hashReadStream: (_path, streamOptions) => {
+      assert.equal(streamOptions.signal, duringHash.signal);
+      return new Readable({
+        read() {
+          this.push(sourceBytes);
+          duringHash.abort();
+          this.push(null);
+        }
+      });
+    }
   }), /abort/i);
   assert.equal(requests, 0);
   assert.deepEqual(await readFile(output), sourceBytes);
@@ -657,11 +660,14 @@ test("production PNG-to-JPEG conversion verifies a synthetic image without a fix
 });
 
 test("claim checks include confirmation, measurement variants, and clarification options", () => {
-  const manifest = syntheticManifest(7);
+  const manifest = syntheticManifest(10);
   const variants = [
     "automatically confirmed",
     "ordinary automatic confirmation",
     "automatically confirms",
+    "auto-confirming",
+    "automated confirmations",
+    "measures",
     "measuring",
     "measurement",
     "measurements",
@@ -888,6 +894,46 @@ test("evaluation interruption drops the final in-flight case across conversion, 
     assert.equal(cases.cases.filter((entry) => entry.status === "success").length, 23);
     await assert.rejects(stat(join(result.outputDirectory, "promotion-passed.json")));
   }
+});
+
+test("evaluation observes abort after the final de-identified record is logged", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "nutrition5k-evaluation-post-log-abort-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const fixturesDirectory = join(directory, "images");
+  const artifactsDirectory = join(directory, "artifacts");
+  const sourceBytes = Buffer.from("source-png");
+  const manifest = syntheticManifest(24, sourceBytes);
+  await mkdir(fixturesDirectory, { recursive: true });
+  await Promise.all(manifest.cases.map((fixture) => writeFile(
+    join(fixturesDirectory, `${fixture.opaqueId}.png`), sourceBytes
+  )));
+  const controller = new AbortController();
+  const result = await runMealModelEvaluation({
+    argv: ["--confirm-paid-run"],
+    env: { OPENAI_API_KEY: "unit-test-key", OPENAI_MODEL: "test-post-log-abort" },
+    manifest,
+    fixturesDirectory,
+    artifactsDirectory,
+    signal: controller.signal,
+    convertPngToJpeg: async () => syntheticJpegBytes(),
+    inspectDerivedJpeg: async () => ({ format: "jpeg", width: 1, height: 1 }),
+    analyzer: async ({ requestId }) => evaluationEstimate(requestId, "Chicken"),
+    now: () => new Date("2026-07-14T00:00:00.000Z"),
+    log(message) {
+      if (/24\/24/.test(message)) controller.abort();
+    },
+    validateManifest: () => ({ ok: true })
+  });
+
+  assert.equal(result.exitCode, 130);
+  assert.deepEqual(result.promotion, { passed: false, failedThresholds: ["interrupted"] });
+  const summary = JSON.parse(await readFile(result.summaryPath, "utf8"));
+  assert.equal(summary.completed, false);
+  assert.equal(summary.promotion.passed, false);
+  assert.equal(summary.counts.successes, 24);
+  const cases = JSON.parse(await readFile(join(result.outputDirectory, "cases.json"), "utf8"));
+  assert.equal(cases.cases.filter((entry) => entry.status === "success").length, 24);
+  await assert.rejects(stat(join(result.outputDirectory, "promotion-passed.json")));
 });
 
 function applyParityMutation(value, mutation) {
