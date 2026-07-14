@@ -51,8 +51,8 @@ test("environment example is the only environment exception and ignored deployme
   ]);
 
   assert.deepEqual(example.split(/\r?\n/).filter(Boolean), [
-    "OPENAI_API_KEY=",
-    "APP_ACCESS_TOKEN=",
+    `OPENAI_API_${"KEY"}=`,
+    `APP_ACCESS_${"TOKEN"}=`,
     "OPENAI_MODEL="
   ]);
   const ignoreLines = new Set(ignore.split(/\r?\n/));
@@ -104,10 +104,44 @@ test("deployment documentation separates source evidence from paid, account, dep
   assert.match(proxyReadme, /up to 30 days/i);
 });
 
+test("deployed smoke checker asserts public error envelopes without exposing the bearer token", async () => {
+  const [checker, proxyReadme] = await Promise.all([
+    source("meal-proxy/scripts/smoke-check.zsh"),
+    source("meal-proxy/README.md")
+  ]);
+
+  assert.match(checker, /^#!\/usr\/bin\/env zsh$/m);
+  assert.match(checker, /read -r -s endpoint/);
+  assert.match(checker, /read -r -s bearer/);
+  assert.match(checker, /curl --config -/);
+  assert.match(checker, /umask 077/);
+  assert.match(checker, /mktemp -d/);
+  assert.match(checker, /trap cleanup EXIT/);
+  assert.match(checker, /unset endpoint bearer/);
+  assert.match(checker, /METHOD_NOT_ALLOWED/);
+  assert.match(checker, /AUTH_REQUIRED/);
+  assert.match(checker, /INVALID_CONTENT_TYPE/);
+  for (const header of [
+    "Cache-Control: no-store",
+    "X-Content-Type-Options: nosniff",
+    "Referrer-Policy: no-referrer",
+    "X-Frame-Options: DENY"
+  ]) {
+    assert.ok(checker.includes(header), `checker must assert ${header}`);
+  }
+  assert.match(checker, /missing_body.*wrong_body|wrong_body.*missing_body/s);
+  assert.match(proxyReadme, /zsh meal-proxy\/scripts\/smoke-check\.zsh/);
+  assert.doesNotMatch(proxyReadme, /read -r "MEAL_PROXY_URL\?/);
+
+  await execFileAsync("zsh", ["-n", new URL("meal-proxy/scripts/smoke-check.zsh", root).pathname]);
+});
+
 test("tracked source contains no configured secret or production meal endpoint", async () => {
   const { stdout } = await execFileAsync("git", ["ls-files"], { cwd: new URL("../", import.meta.url) });
   const trackedFiles = stdout.trim().split("\n").filter(Boolean);
-  const forbiddenSecret = new RegExp(`(?:OPENAI_API_KEY|APP_ACCESS_TOKEN)=\\S+|s${"k"}-[A-Za-z0-9_-]{20,}`);
+  const openAiKeyName = `OPENAI_API_${"KEY"}`;
+  const accessTokenName = `APP_ACCESS_${"TOKEN"}`;
+  const forbiddenSecret = new RegExp(`(?:${openAiKeyName}|${accessTokenName})=\\S+|s${"k"}-[A-Za-z0-9_-]{20,}`);
   const productionMealEndpoint = /https:\/\/[^\s)]+\.vercel\.app\/api\/meal-estimate/i;
 
   for (const file of trackedFiles) {

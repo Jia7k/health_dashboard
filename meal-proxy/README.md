@@ -66,19 +66,12 @@ No key, token, photo, note, model request/response body, HealthKit export, or pe
 
 ## Non-sensitive deployed smoke checks
 
-Run these only after the paid and account/deployment gates have direct evidence. Use a terminal prompt rather than a tracked file or literal credential. The command history contains only variable names, and each temporary variable is unset at the end.
+Run these only after the paid and account/deployment gates have direct evidence. The checker prompts silently for both the HTTPS base URL and valid bearer token. It passes the token to curl only through a configuration stream on standard input, never through process arguments, tracked files, command history, output, or response output. It creates a mode-restricted temporary directory, removes it through an exit trap, and unsets sensitive variables.
 
-```sh
-read -r "MEAL_PROXY_URL?HTTPS meal-proxy base URL: "
-read -rs "APP_ACCESS_TOKEN?Personal bearer token: "
-printf '\n'
-export APP_ACCESS_TOKEN
-endpoint="${MEAL_PROXY_URL%/}/api/meal-estimate"
-headers="/private/tmp/meal-proxy-headers.$$"
-body="/private/tmp/meal-proxy-body.$$"
-trap 'unset APP_ACCESS_TOKEN MEAL_PROXY_URL endpoint; rm -f "$headers" "$body"' EXIT
+```zsh
+zsh meal-proxy/scripts/smoke-check.zsh
 ```
 
-Use only non-sensitive error requests. For each request, capture headers/body to the temporary paths above, parse only the public JSON code locally, and do not print the body. A `GET` request must return the exact `405 METHOD_NOT_ALLOWED` envelope. A missing bearer and a deliberately wrong bearer must both return the same exact `401 AUTH_REQUIRED` envelope. A JSON request with the prompted bearer must return the exact `415 INVALID_CONTENT_TYPE` envelope used by the app's connection tester. Every response must include `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `X-Frame-Options: DENY`.
+The checker makes only non-sensitive error requests and prints concise pass/fail labels. It locally asserts the exact `405 METHOD_NOT_ALLOWED` envelope for `GET`, the exact and indistinguishable `401 AUTH_REQUIRED` envelope for missing and deliberately wrong bearers, and the exact `415 INVALID_CONTENT_TYPE` envelope for a valid-bearer JSON request. It also asserts `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `X-Frame-Options: DENY` on every response. It never submits an image, note, prompt, or paid model request.
 
 A valid non-personal test image may be used only after the paid model gate and real deployment are configured. Check only that its response conforms to the strict schema; do not print or save the image, note, prompt, model body, token, or personal nutrition values. Confirm platform logs and local command output contain none of those values.
