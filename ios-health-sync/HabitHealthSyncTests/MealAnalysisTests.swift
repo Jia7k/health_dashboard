@@ -554,6 +554,93 @@ final class MealAnalysisTests: XCTestCase {
         }
     }
 
+    func testAnalysisRejectsCrossOriginRedirectWithoutForwardingAuthenticatedPOST() async throws {
+        let originalURL = URL(string: "https://example.test/api/meal-estimate")!
+        let redirectURL = URL(string: "https://redirected.example.test/api/meal-estimate")!
+        let requests = LockedBox<[URLRequest]>([])
+        MealAnalysisURLProtocol.install { request in
+            requests.withValue { $0.append(request) }
+            if request.url == redirectURL {
+                return MealAnalysisURLProtocol.Stub(
+                    response: HTTPURLResponse(
+                        url: redirectURL,
+                        statusCode: 200,
+                        httpVersion: nil,
+                        headerFields: ["Content-Type": "application/json"]
+                    )!,
+                    data: validEstimateData()
+                )
+            }
+
+            var redirectedRequest = request
+            redirectedRequest.url = redirectURL
+            return MealAnalysisURLProtocol.Stub(
+                response: HTTPURLResponse(
+                    url: originalURL,
+                    statusCode: 307,
+                    httpVersion: nil,
+                    headerFields: ["Location": redirectURL.absoluteString]
+                )!,
+                data: Data(),
+                redirectRequest: redirectedRequest
+            )
+        }
+        let client = try URLSessionMealAnalysisClient(
+            configuration: MealAnalysisConfiguration(
+                endpoint: originalURL,
+                keychain: RecordingKeychainStore(token: UUID().uuidString)
+            ),
+            urlProtocolClass: MealAnalysisURLProtocol.self
+        )
+
+        let error = await captureAsyncError {
+            try await client.analyze(validRequest())
+        }
+
+        XCTAssertEqual(error as? MealAnalysisError, .invalidResponse)
+        XCTAssertEqual(requests.value.count, 1)
+        XCTAssertEqual(requests.value.first?.url, originalURL)
+    }
+
+    func testAnalysisCancelsOversizedChunkedResponseWithoutContentLength() async throws {
+        let maximumResponseBytes = 256 * 1_024
+        let oversizedWhitespace = Data(
+            repeating: 0x20,
+            count: maximumResponseBytes + 1
+        )
+        MealAnalysisURLProtocol.install { request in
+            MealAnalysisURLProtocol.Stub(
+                response: HTTPURLResponse(
+                    url: try XCTUnwrap(request.url),
+                    statusCode: 200,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "application/json"]
+                )!,
+                data: Data(),
+                streamedChunks: [
+                    validEstimateData(),
+                    oversizedWhitespace,
+                    Data("trailing chunk must not be delivered".utf8)
+                ],
+                streamDelay: 0.2
+            )
+        }
+        let client = try testClient(
+            keychain: RecordingKeychainStore(token: UUID().uuidString)
+        )
+
+        let error = await captureAsyncError {
+            try await client.analyze(validRequest())
+        }
+        try await waitUntil {
+            MealAnalysisURLProtocol.stopLoadingCount >= 1
+        }
+
+        XCTAssertEqual(error as? MealAnalysisError, .invalidResponse)
+        XCTAssertEqual(MealAnalysisURLProtocol.deliveredStreamChunkCount, 2)
+        XCTAssertGreaterThanOrEqual(MealAnalysisURLProtocol.stopLoadingCount, 1)
+    }
+
     func testMalformedOrNonJSONSuccessResponseIsInvalid() async throws {
         let client = try testClient(keychain: RecordingKeychainStore(token: UUID().uuidString))
         let cases: [(Data, String)] = [
@@ -1916,7 +2003,7 @@ final class MealAnalysisTests: XCTestCase {
     }
 
     @MainActor
-    func testAnalysisCompletionSaveFailureKeepsDraftRetryable() async throws {
+    func testFailOnceAnalysisCompletionSaveRetriesLocallyWithoutSecondAnalyzerCall() async throws {
         let store = MemoryPendingMealDraftStore()
         let analyzer = StaleCompletionDraftAnalyzer()
         let workflow = MealDraftWorkflow(
@@ -1935,7 +2022,7 @@ final class MealAnalysisTests: XCTestCase {
         )
         await analyzer.waitForFirstRequest()
         let requestID = try XCTUnwrap(workflow.draft?.requestId)
-        store.saveError = SyntheticPendingDraftStoreError.transient
+        store.saveFailuresRemaining = 1
         await analyzer.completeFirstRequest()
         await workflow.waitForCurrentAnalysis()
 
@@ -1945,11 +2032,15 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertEqual(workflow.draft?.note, "Keep this exact note")
         XCTAssertEqual(store.draft?.state, .uploading)
 
-        store.saveError = nil
         try workflow.retry()
         await workflow.waitForCurrentAnalysis()
-        XCTAssertEqual(workflow.draft?.state, .needsReview)
-        XCTAssertEqual(workflow.draft?.requestId, requestID)
+        let reviewed = try XCTUnwrap(workflow.draft)
+        let analyzerRequestCount = await analyzer.requestCount
+        XCTAssertEqual(analyzerRequestCount, 1)
+        XCTAssertEqual(reviewed.state, .needsReview)
+        XCTAssertEqual(reviewed.requestId, requestID)
+        XCTAssertEqual(reviewed.estimate?.requestId, requestID)
+        XCTAssertEqual(store.draft, reviewed)
     }
 
     @MainActor
@@ -2120,6 +2211,70 @@ final class MealAnalysisTests: XCTestCase {
         let maximumConcurrentRequests = await analyzer.maximumConcurrentRequests
         XCTAssertEqual(finalRequestCount, 2)
         XCTAssertEqual(maximumConcurrentRequests, 1)
+    }
+
+    @MainActor
+    func testKeepingDraftCancelsActiveAnalysisAndPreservesCapturedDraft() async throws {
+        let store = MemoryPendingMealDraftStore()
+        let analyzer = CancellationRecordingDraftAnalyzer()
+        let workflow = MealDraftWorkflow(
+            store: store,
+            consent: acceptedConsentStore(),
+            analyzerFactory: { analyzer },
+            now: { fixedNow },
+            localeIdentifier: { "en-SG" },
+            timeZoneIdentifier: { "Asia/Singapore" }
+        )
+        try workflow.submit(
+            sanitizedJPEG: jpegData,
+            note: "Preserve this draft",
+            mealTimestamp: fixedMealTime
+        )
+        await analyzer.waitUntilStarted()
+        let draftID = try XCTUnwrap(workflow.draft?.id)
+
+        try await workflow.keepDraftAndCancel()
+
+        let cancellationCount = await analyzer.cancellationCount
+        let requestCount = await analyzer.requestCount
+        XCTAssertEqual(cancellationCount, 1)
+        XCTAssertEqual(requestCount, 1)
+        XCTAssertFalse(workflow.isAnalyzing)
+        XCTAssertEqual(workflow.draft?.id, draftID)
+        XCTAssertEqual(workflow.draft?.state, .captured)
+        XCTAssertEqual(store.draft, workflow.draft)
+        XCTAssertEqual(store.deleteCallCount, 0)
+    }
+
+    @MainActor
+    func testDiscardingDraftCancelsActiveAnalysisAndDeletesDraft() async throws {
+        let store = MemoryPendingMealDraftStore()
+        let analyzer = CancellationRecordingDraftAnalyzer()
+        let workflow = MealDraftWorkflow(
+            store: store,
+            consent: acceptedConsentStore(),
+            analyzerFactory: { analyzer },
+            now: { fixedNow },
+            localeIdentifier: { "en-SG" },
+            timeZoneIdentifier: { "Asia/Singapore" }
+        )
+        try workflow.submit(
+            sanitizedJPEG: jpegData,
+            note: "Discard this draft",
+            mealTimestamp: fixedMealTime
+        )
+        await analyzer.waitUntilStarted()
+
+        try await workflow.discardDraft()
+
+        let cancellationCount = await analyzer.cancellationCount
+        let requestCount = await analyzer.requestCount
+        XCTAssertEqual(cancellationCount, 1)
+        XCTAssertEqual(requestCount, 1)
+        XCTAssertFalse(workflow.isAnalyzing)
+        XCTAssertNil(workflow.draft)
+        XCTAssertNil(store.draft)
+        XCTAssertEqual(store.deleteCallCount, 1)
     }
 
     @MainActor
@@ -2910,6 +3065,7 @@ private final class MemoryPendingMealDraftStore: PendingMealDraftStoring {
     private(set) var savedDrafts: [PendingMealDraft] = []
     var loadError: Error?
     var saveError: Error?
+    var saveFailuresRemaining = 0
     var deleteError: Error?
     private(set) var loadCallCount = 0
     private(set) var deleteCallCount = 0
@@ -2925,6 +3081,10 @@ private final class MemoryPendingMealDraftStore: PendingMealDraftStoring {
     }
 
     func save(_ draft: PendingMealDraft) throws {
+        if saveFailuresRemaining > 0 {
+            saveFailuresRemaining -= 1
+            throw SyntheticPendingDraftStoreError.transient
+        }
         if let saveError { throw saveError }
         try PendingMealDraftValidator.validate(draft)
         self.draft = draft
@@ -3010,6 +3170,32 @@ private actor StaleCompletionDraftAnalyzer: MealAnalyzing {
     }
 }
 
+private actor CancellationRecordingDraftAnalyzer: MealAnalyzing {
+    private var didStart = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private(set) var cancellationCount = 0
+    private(set) var requestCount = 0
+
+    func analyze(_ request: MealAnalysisRequest) async throws -> MealEstimate {
+        requestCount += 1
+        didStart = true
+        startWaiters.forEach { $0.resume() }
+        startWaiters.removeAll()
+        do {
+            try await Task.sleep(for: .seconds(30))
+            return try estimateForRequest(request.requestId)
+        } catch is CancellationError {
+            cancellationCount += 1
+            throw CancellationError()
+        }
+    }
+
+    func waitUntilStarted() async {
+        guard !didStart else { return }
+        await withCheckedContinuation { startWaiters.append($0) }
+    }
+}
+
 private func estimateForRequest(_ id: UUID) throws -> MealEstimate {
     let estimate = try StrictMealResponseDecoder().decode(
         validEstimateData(),
@@ -3062,17 +3248,20 @@ private final class MealAnalysisURLProtocol: URLProtocol, @unchecked Sendable {
     struct Stub {
         let response: HTTPURLResponse
         let data: Data
+        let redirectRequest: URLRequest?
         let streamedChunks: [Data]?
         let streamDelay: TimeInterval
 
         init(
             response: HTTPURLResponse,
             data: Data,
+            redirectRequest: URLRequest? = nil,
             streamedChunks: [Data]? = nil,
             streamDelay: TimeInterval = 0
         ) {
             self.response = response
             self.data = data
+            self.redirectRequest = redirectRequest
             self.streamedChunks = streamedChunks
             self.streamDelay = streamDelay
         }
@@ -3116,6 +3305,14 @@ private final class MealAnalysisURLProtocol: URLProtocol, @unchecked Sendable {
         }
         do {
             let stub = try handler(request)
+            if let redirectRequest = stub.redirectRequest {
+                client?.urlProtocol(
+                    self,
+                    wasRedirectedTo: redirectRequest,
+                    redirectResponse: stub.response
+                )
+                return
+            }
             client?.urlProtocol(self, didReceive: stub.response, cacheStoragePolicy: .notAllowed)
             if let chunks = stub.streamedChunks {
                 deliver(chunks, index: 0, delay: stub.streamDelay)

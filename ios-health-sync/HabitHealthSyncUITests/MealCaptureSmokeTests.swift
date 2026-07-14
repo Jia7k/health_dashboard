@@ -325,6 +325,54 @@ final class MealCaptureSmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["mealCapture.retry"].exists)
     }
 
+    func testManualEntryKeepDecisionPreservesPendingDraft() {
+        let app = XCUIApplication()
+        app.launchArguments = fixtureArguments(resetAIState: true) + ["-FixturePendingFailedDraft"]
+        app.launch()
+        let pending = app.buttons["Meal draft waiting to retry"]
+        pending.scrollToVisible(in: app)
+        pending.tap()
+        XCTAssertTrue(app.navigationBars["Meal Photo"].waitForExistence(timeout: 3))
+
+        let manualEntry = app.buttons["mealCapture.manualEntry"]
+        manualEntry.scrollToVisible(in: app)
+        manualEntry.tap()
+
+        XCTAssertTrue(app.buttons["Keep Draft"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Discard Draft"].exists)
+        XCTAssertFalse(app.navigationBars["Manual Entry"].exists)
+        app.buttons["Keep Draft"].tap()
+        XCTAssertTrue(app.navigationBars["Manual Entry"].waitForExistence(timeout: 3))
+        app.navigationBars["Manual Entry"].buttons["Cancel"].tap()
+
+        let restored = app.buttons["Meal draft waiting to retry"]
+        restored.scrollToVisible(in: app)
+        XCTAssertTrue(restored.waitForExistence(timeout: 3))
+    }
+
+    func testManualEntryDiscardDecisionRemovesPendingDraft() {
+        let app = XCUIApplication()
+        app.launchArguments = fixtureArguments(resetAIState: true) + ["-FixturePendingFailedDraft"]
+        app.launch()
+        let pending = app.buttons["Meal draft waiting to retry"]
+        pending.scrollToVisible(in: app)
+        pending.tap()
+        XCTAssertTrue(app.navigationBars["Meal Photo"].waitForExistence(timeout: 3))
+
+        let manualEntry = app.buttons["mealCapture.manualEntry"]
+        manualEntry.scrollToVisible(in: app)
+        manualEntry.tap()
+
+        XCTAssertTrue(app.buttons["Discard Draft"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Keep Draft"].exists)
+        XCTAssertFalse(app.navigationBars["Manual Entry"].exists)
+        app.buttons["Discard Draft"].tap()
+        XCTAssertTrue(app.navigationBars["Manual Entry"].waitForExistence(timeout: 3))
+        app.navigationBars["Manual Entry"].buttons["Cancel"].tap()
+
+        XCTAssertFalse(app.buttons["Meal draft waiting to retry"].waitForExistence(timeout: 2))
+    }
+
     func testKeepDraftPersistsReviewEditsBeforeDismissalAndReopen() {
         let app = XCUIApplication()
         app.launchArguments = fixtureArguments(resetAIState: true) + ["-FixturePendingMealDraft"]

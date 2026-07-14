@@ -4,11 +4,193 @@ protocol MealAnalyzing: Sendable {
     func analyze(_ request: MealAnalysisRequest) async throws -> MealEstimate
 }
 
+private enum BoundedMealAnalysisResponseError: Error {
+    case missingResponse
+    case redirectRejected
+    case responseTooLarge
+}
+
+private final class BoundedMealAnalysisResponseLoader:
+    NSObject,
+    URLSessionDataDelegate,
+    @unchecked Sendable
+{
+    typealias Output = (Data, URLResponse)
+
+    private struct CompletionResources {
+        let continuation: CheckedContinuation<Output, Error>
+        let task: URLSessionDataTask?
+        let session: URLSession?
+    }
+
+    private let configuration: URLSessionConfiguration
+    private let maximumResponseBytes: Int
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Output, Error>?
+    private var task: URLSessionDataTask?
+    private var session: URLSession?
+    private var response: URLResponse?
+    private var body = Data()
+    private var isComplete = false
+    private var cancellationRequested = false
+
+    init(configuration: URLSessionConfiguration, maximumResponseBytes: Int) {
+        self.configuration = configuration
+        self.maximumResponseBytes = maximumResponseBytes
+    }
+
+    func data(for request: URLRequest) async throws -> Output {
+        try Task.checkCancellation()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let session = URLSession(
+                    configuration: configuration,
+                    delegate: self,
+                    delegateQueue: nil
+                )
+                let task = session.dataTask(with: request)
+                let cancelImmediately = lock.withLock {
+                    self.continuation = continuation
+                    self.session = session
+                    self.task = task
+                    return cancellationRequested
+                }
+                if cancelImmediately {
+                    complete(.failure(CancellationError()), cancellingTask: true)
+                } else {
+                    task.resume()
+                }
+            }
+        } onCancel: {
+            cancel()
+        }
+    }
+
+    func urlSession(
+        _: URLSession,
+        task _: URLSessionTask,
+        willPerformHTTPRedirection _: HTTPURLResponse,
+        newRequest _: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+        complete(
+            .failure(BoundedMealAnalysisResponseError.redirectRejected),
+            cancellingTask: true
+        )
+    }
+
+    func urlSession(
+        _: URLSession,
+        dataTask _: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        let expectedLength = response.expectedContentLength
+        guard expectedLength < 0 || expectedLength <= Int64(maximumResponseBytes) else {
+            completionHandler(.cancel)
+            complete(
+                .failure(BoundedMealAnalysisResponseError.responseTooLarge),
+                cancellingTask: true
+            )
+            return
+        }
+
+        let shouldAllow = lock.withLock {
+            guard !isComplete else { return false }
+            self.response = response
+            return true
+        }
+        completionHandler(shouldAllow ? .allow : .cancel)
+    }
+
+    func urlSession(
+        _: URLSession,
+        dataTask _: URLSessionDataTask,
+        didReceive data: Data
+    ) {
+        let exceededLimit = lock.withLock {
+            guard !isComplete else { return false }
+            guard data.count <= maximumResponseBytes - body.count else {
+                return true
+            }
+            body.append(data)
+            return false
+        }
+        if exceededLimit {
+            complete(
+                .failure(BoundedMealAnalysisResponseError.responseTooLarge),
+                cancellingTask: true
+            )
+        }
+    }
+
+    func urlSession(
+        _: URLSession,
+        task _: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        if let error {
+            complete(.failure(error), cancellingTask: false)
+            return
+        }
+        let output = lock.withLock { response.map { (body, $0) } }
+        guard let output else {
+            complete(
+                .failure(BoundedMealAnalysisResponseError.missingResponse),
+                cancellingTask: false
+            )
+            return
+        }
+        complete(.success(output), cancellingTask: false)
+    }
+
+    private func cancel() {
+        let canComplete = lock.withLock {
+            cancellationRequested = true
+            return continuation != nil
+        }
+        if canComplete {
+            complete(.failure(CancellationError()), cancellingTask: true)
+        }
+    }
+
+    private func complete(
+        _ result: Result<Output, Error>,
+        cancellingTask: Bool
+    ) {
+        let resources: CompletionResources? = lock.withLock {
+            guard !isComplete, let continuation else { return nil }
+            isComplete = true
+            let resources = CompletionResources(
+                continuation: continuation,
+                task: task,
+                session: session
+            )
+            self.continuation = nil
+            task = nil
+            session = nil
+            response = nil
+            body.removeAll(keepingCapacity: false)
+            return resources
+        }
+        guard let resources else { return }
+        if cancellingTask {
+            resources.task?.cancel()
+            resources.session?.invalidateAndCancel()
+        } else {
+            resources.session?.finishTasksAndInvalidate()
+        }
+        resources.continuation.resume(with: result)
+    }
+}
+
 actor URLSessionMealAnalysisClient: MealAnalyzing {
     private static let maximumImageBytes = 2 * 1_024 * 1_024
+    private static let maximumResponseBytes = 256 * 1_024
 
     private let configuration: MealAnalysisConfiguration
-    private let session: URLSession
+    private let sessionConfiguration: URLSessionConfiguration
     private var isAnalysisRunning = false
 
     init(
@@ -30,7 +212,7 @@ actor URLSessionMealAnalysisClient: MealAnalyzing {
             sessionConfiguration.protocolClasses = [urlProtocolClass]
         }
         self.configuration = configuration
-        session = URLSession(configuration: sessionConfiguration)
+        self.sessionConfiguration = sessionConfiguration
     }
 
     func analyze(_ request: MealAnalysisRequest) async throws -> MealEstimate {
@@ -44,7 +226,12 @@ actor URLSessionMealAnalysisClient: MealAnalyzing {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: urlRequest)
+            (data, response) = try await BoundedMealAnalysisResponseLoader(
+                configuration: sessionConfiguration,
+                maximumResponseBytes: Self.maximumResponseBytes
+            ).data(for: urlRequest)
+        } catch is BoundedMealAnalysisResponseError {
+            throw MealAnalysisError.invalidResponse
         } catch let error as URLError {
             if error.code == .cancelled, Task.isCancelled {
                 throw CancellationError()

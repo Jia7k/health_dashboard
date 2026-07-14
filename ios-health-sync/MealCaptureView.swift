@@ -248,6 +248,7 @@ final class MealDraftWorkflow: ObservableObject {
     private let onDraftChange: (PendingMealDraft?) -> Void
     private var generation: UInt64 = 0
     private var analysisTask: Task<Void, Never>?
+    private var validatedDraftAwaitingPersistence: PendingMealDraft?
 
     init(
         store: any PendingMealDraftStoring,
@@ -275,6 +276,9 @@ final class MealDraftWorkflow: ObservableObject {
 
     func synchronizeRestoredDraft(_ restoredDraft: PendingMealDraft?) {
         guard analysisTask == nil else { return }
+        if !sameDraftPayload(restoredDraft, validatedDraftAwaitingPersistence) {
+            validatedDraftAwaitingPersistence = nil
+        }
         draft = restoredDraft
     }
 
@@ -325,6 +329,7 @@ final class MealDraftWorkflow: ObservableObject {
         guard analysisTask == nil else {
             throw MealDraftWorkflowError.analysisAlreadyRunning
         }
+        if try persistValidatedDraftIfNeeded() { return }
         guard let draft, draft.state == .captured || draft.state == .failed else {
             throw MealDraftWorkflowError.draftUnavailable
         }
@@ -369,6 +374,7 @@ final class MealDraftWorkflow: ObservableObject {
         await task?.value
         analysisTask = nil
         isAnalyzing = false
+        if try persistValidatedDraftIfNeeded() { return }
         guard var draft else { return }
         if draft.state == .uploading {
             draft.state = .captured
@@ -387,6 +393,7 @@ final class MealDraftWorkflow: ObservableObject {
         analysisTask = nil
         isAnalyzing = false
         try store.delete()
+        validatedDraftAwaitingPersistence = nil
         publish(nil)
     }
 
@@ -395,6 +402,7 @@ final class MealDraftWorkflow: ObservableObject {
         analysisTask?.cancel()
         analysisTask = nil
         isAnalyzing = false
+        validatedDraftAwaitingPersistence = nil
         publish(nil)
     }
 
@@ -463,19 +471,28 @@ final class MealDraftWorkflow: ObservableObject {
 
         switch result {
         case let .success(estimate):
+            let validatedEstimate: MealEstimate
             do {
-                let estimate = try MealEstimateValidator.recalculated(estimate)
-                guard estimate.requestId == requestID else {
+                validatedEstimate = try MealEstimateValidator.recalculated(estimate)
+                guard validatedEstimate.requestId == requestID else {
                     throw MealAnalysisError.invalidResponse
                 }
-                draft.estimate = estimate
+                draft.estimate = validatedEstimate
                 draft.state = .needsReview
                 draft.lastPublicErrorCode = nil
                 draft.updatedAt = now()
-                try store.save(draft)
-                publish(draft)
+                try PendingMealDraftValidator.validate(draft)
             } catch {
                 persistFailure(.invalidResponse, draft: draft)
+                return
+            }
+            do {
+                try store.save(draft)
+                validatedDraftAwaitingPersistence = nil
+                publish(draft)
+            } catch {
+                validatedDraftAwaitingPersistence = draft
+                publishRetryableFallback(from: draft)
             }
         case let .failure(error):
             if error is CancellationError {
@@ -509,6 +526,7 @@ final class MealDraftWorkflow: ObservableObject {
         _ code: MealAnalysisPublicErrorCode,
         draft: PendingMealDraft
     ) {
+        validatedDraftAwaitingPersistence = nil
         var failed = draft
         failed.state = .failed
         failed.estimate = nil
@@ -529,6 +547,30 @@ final class MealDraftWorkflow: ObservableObject {
         retryable.lastPublicErrorCode = nil
         retryable.updatedAt = now()
         publish(retryable)
+    }
+
+    private func persistValidatedDraftIfNeeded() throws -> Bool {
+        guard let validatedDraftAwaitingPersistence else { return false }
+        guard sameDraftPayload(draft, validatedDraftAwaitingPersistence) else {
+            self.validatedDraftAwaitingPersistence = nil
+            return false
+        }
+        try store.save(validatedDraftAwaitingPersistence)
+        self.validatedDraftAwaitingPersistence = nil
+        publish(validatedDraftAwaitingPersistence)
+        return true
+    }
+
+    private func sameDraftPayload(
+        _ lhs: PendingMealDraft?,
+        _ rhs: PendingMealDraft?
+    ) -> Bool {
+        guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+        return lhs.id == rhs.id
+            && lhs.requestId == rhs.requestId
+            && lhs.mealTimestamp == rhs.mealTimestamp
+            && lhs.note == rhs.note
+            && lhs.sanitizedJPEG == rhs.sanitizedJPEG
     }
 
     private func publicCode(for error: Error) -> MealAnalysisPublicErrorCode {
@@ -576,6 +618,11 @@ private struct BoundedMealPhotoTransfer: Transferable {
     }
 }
 
+private enum MealDraftExitDestination {
+    case close
+    case manualEntry
+}
+
 struct MealCaptureView: View {
     let initialSource: MealPhotoSourceChoice
     let fixtureJPEG: Data?
@@ -598,6 +645,7 @@ struct MealCaptureView: View {
     @State private var sourceGeneration: UInt64 = 0
     @State private var loadingTask: Task<Void, Never>?
     @State private var showsDraftCloseOptions = false
+    @State private var draftExitDestination: MealDraftExitDestination?
 
     init(
         initialSource: MealPhotoSourceChoice,
@@ -687,8 +735,9 @@ struct MealCaptureView: View {
                 Task {
                     do {
                         try await workflow.keepDraftAndCancel()
-                        onClose()
+                        completeDraftExit()
                     } catch {
+                        cancelDraftExit()
                         errorMessage = MealDraftPublicMessage.storageFailure
                     }
                 }
@@ -697,13 +746,14 @@ struct MealCaptureView: View {
                 Task {
                     do {
                         try await workflow.discardDraft()
-                        onClose()
+                        completeDraftExit()
                     } catch {
+                        cancelDraftExit()
                         errorMessage = MealDraftPublicMessage.storageFailure
                     }
                 }
             }
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel", role: .cancel, action: cancelDraftExit)
         } message: {
             Text("The sanitized photo exists only in this pending draft until you confirm or discard it.")
         }
@@ -718,7 +768,7 @@ struct MealCaptureView: View {
             load(item)
         }
         .onChange(of: workflow.draft?.state) { _, state in
-            if state == .needsReview { onNeedsReview() }
+            if state == .needsReview, draftExitDestination == nil { onNeedsReview() }
         }
         .onChange(of: workflow.draft?.id) { _, _ in
             synchronizePersistedDraftFields()
@@ -997,17 +1047,39 @@ struct MealCaptureView: View {
     }
 
     private func close() {
-        if workflow.draft != nil {
-            showsDraftCloseOptions = true
-        } else {
-            releaseImageState()
-            onClose()
-        }
+        requestDraftExit(.close)
     }
 
     private func useManualEntry() {
+        requestDraftExit(.manualEntry)
+    }
+
+    private func requestDraftExit(_ destination: MealDraftExitDestination) {
+        guard workflow.draft != nil else {
+            completeDraftExit(destination)
+            return
+        }
+        draftExitDestination = destination
+        showsDraftCloseOptions = true
+    }
+
+    private func completeDraftExit(_ destination: MealDraftExitDestination? = nil) {
+        guard let destination = destination ?? draftExitDestination else { return }
+        draftExitDestination = nil
         releaseImageState()
-        onManualEntry()
+        switch destination {
+        case .close:
+            onClose()
+        case .manualEntry:
+            onManualEntry()
+        }
+    }
+
+    private func cancelDraftExit() {
+        draftExitDestination = nil
+        if workflow.draft?.state == .needsReview {
+            DispatchQueue.main.async { onNeedsReview() }
+        }
     }
 
     @ViewBuilder
