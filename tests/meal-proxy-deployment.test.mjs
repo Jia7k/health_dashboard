@@ -202,12 +202,12 @@ test("smoke checker validates public deployed responses against an ephemeral loc
     request.on("data", (chunk) => chunks.push(chunk));
     request.on("end", () => {
       observed.push({ path: request.url, method: request.method, authorization: request.headers.authorization ?? null, contentType: request.headers["content-type"] ?? null, hostile: request.headers["x-hostile"] ?? null, body: Buffer.concat(chunks).toString("utf8") });
-    const authorized = request.headers.authorization === `Bearer ${fixtureToken}`;
-    const [status, body] = request.method !== "POST"
-      ? [405, envelopes.method]
-      : !authorized
-        ? [401, envelopes.auth]
-        : [415, envelopes.contentType];
+      const authorized = request.headers.authorization === `Bearer ${fixtureToken}`;
+      const [status, body] = request.method !== "POST"
+        ? [405, envelopes.method]
+        : !authorized
+          ? [401, envelopes.auth]
+          : [415, envelopes.contentType];
       response.writeHead(status, securityHeaders);
       response.end(body);
     });
@@ -301,7 +301,6 @@ test("tracked source contains no configured secret or production meal endpoint",
   const openAiKeyName = `OPENAI_API_${"KEY"}`;
   const accessTokenName = `APP_ACCESS_${"TOKEN"}`;
   const forbiddenSecret = new RegExp(`(?:${openAiKeyName}|${accessTokenName})=\\S+|s${"k"}-[A-Za-z0-9_-]{20,}`);
-  const productionMealEndpoint = /https:\/\/[^\s)]+\.vercel\.app\/api\/meal-estimate/i;
 
   for (const file of trackedFiles) {
     if (file.startsWith("docs/superpowers/plans/")) continue;
