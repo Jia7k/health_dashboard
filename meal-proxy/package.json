@@ -6,6 +6,10 @@
   "engines": {
     "node": ">=22"
   },
+  "scripts": {
+    "fixtures:fetch": "node ../scripts/fetch-nutrition5k-fixtures.mjs",
+    "evaluate:model": "node ../scripts/evaluate-meal-model.mjs"
+  },
   "dependencies": {
     "ajv": "^8.17.1",
     "busboy": "^1.6.0",

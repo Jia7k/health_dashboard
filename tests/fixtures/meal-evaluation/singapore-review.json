@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "scope": "qualitative human-review appendix only; it has no quantitative promotion weight or fabricated nutrition ground truth.",
+  "cases": [
+    {
+      "dish": "mixed rice",
+      "qualitativeOnly": true,
+      "ambiguityThemes": [
+        "oil",
+        "sauce",
+        "hidden ingredients",
+        "portion size"
+      ]
+    },
+    {
+      "dish": "chicken rice",
+      "qualitativeOnly": true,
+      "ambiguityThemes": [
+        "sauce",
+        "oil",
+        "portion size"
+      ]
+    },
+    {
+      "dish": "laksa",
+      "qualitativeOnly": true,
+      "ambiguityThemes": [
+        "broth",
+        "oil",
+        "hidden ingredients",
+        "portion size"
+      ]
+    },
+    {
+      "dish": "nasi lemak",
+      "qualitativeOnly": true,
+      "ambiguityThemes": [
+        "coconut rice",
+        "oil",
+        "sambal sauce",
+        "portion size"
+      ]
+    },
+    {
+      "dish": "roti prata",
+      "qualitativeOnly": true,
+      "ambiguityThemes": [
+        "oil",
+        "curry sauce",
+        "portion size"
+      ]
+    },
+    {
+      "dish": "bak chor mee",
+      "qualitativeOnly": true,
+      "ambiguityThemes": [
+        "sauce",
+        "oil",
+        "hidden ingredients",
+        "portion size"
+      ]
+    },
+    {
+      "dish": "biryani",
+      "qualitativeOnly": true,
+      "ambiguityThemes": [
+        "oil",
+        "hidden ingredients",
+        "portion size"
+      ]
+    },
+    {
+      "dish": "fish soup",
+      "qualitativeOnly": true,
+      "ambiguityThemes": [
+        "broth",
+        "oil",
+        "hidden ingredients",
+        "portion size"
+      ]
+    }
+  ]
+}

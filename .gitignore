@@ -1,3 +1,6 @@
 node_modules/
 data/
 .DS_Store
+meal-proxy/.env*
+tests/fixtures/meal-evaluation/images/
+artifacts/meal-evaluation/

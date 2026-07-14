@@ -1,0 +1,379 @@
+import { createHash, randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  writeFile
+} from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { spawn } from "node:child_process";
+import { createOpenAIMealAnalyzer } from "../meal-proxy/lib/openai-client.mjs";
+import { validateMealEstimate } from "../meal-proxy/lib/meal-schema.mjs";
+import { validateNutrition5kManifest } from "./fetch-nutrition5k-fixtures.mjs";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const DEFAULT_MANIFEST_PATH = join(ROOT, "tests/fixtures/meal-evaluation/nutrition5k-manifest.json");
+const DEFAULT_FIXTURES_DIRECTORY = join(ROOT, "tests/fixtures/meal-evaluation/images");
+const DEFAULT_ARTIFACTS_DIRECTORY = join(ROOT, "artifacts/meal-evaluation");
+const MAX_JPEG_BYTES = 2 * 1024 * 1024;
+const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const PUBLIC_FAILURE_CODES = new Set([
+  "ANALYSIS_REFUSED",
+  "INVALID_MODEL_OUTPUT",
+  "RATE_LIMITED",
+  "UPSTREAM_TIMEOUT",
+  "UPSTREAM_UNAVAILABLE"
+]);
+
+export function aggregateEvaluationResults(manifest, records) {
+  const fixtures = Array.isArray(manifest?.cases) ? [...manifest.cases].sort(byOpaqueId) : [];
+  const recordsById = new Map();
+  const malformedIds = new Set();
+  for (const record of Array.isArray(records) ? records : []) {
+    if (!record || typeof record !== "object" || typeof record.opaqueId !== "string") continue;
+    if (recordsById.has(record.opaqueId)) {
+      malformedIds.add(record.opaqueId);
+      continue;
+    }
+    recordsById.set(record.opaqueId, record);
+  }
+
+  const results = fixtures.map((fixture) => classifyFixtureResult(fixture, recordsById.get(fixture.opaqueId), malformedIds));
+  const successes = results.filter((result) => result.status === "success");
+  const schemaPassing = successes.filter((result) => result.schemaAndNumericValid);
+  const mapeValues = successes
+    .filter((result) => result.calorieAbsolutePercentageError !== null)
+    .map((result) => result.calorieAbsolutePercentageError);
+  const coverageValues = successes.filter((result) => result.calorieRangeCoversGroundTruth !== null);
+  const ambiguityRequired = successes.filter((result) => result.ambiguityDisclosureRequired);
+
+  return {
+    counts: {
+      totalCases: fixtures.length,
+      successes: successes.length,
+      explicitFailures: results.filter((result) => result.status === "failure").length,
+      malformedRecords: results.filter((result) => result.status === "malformed").length,
+      missingResults: results.filter((result) => result.status === "missing").length
+    },
+    metrics: {
+      schemaAndNumericPassPercent: percentage(schemaPassing.length, successes.length),
+      primaryCategoryRecognitionPercent: percentage(
+        successes.filter((result) => result.primaryCategoryRecognized).length,
+        successes.length
+      ),
+      calorieMdapePercent: median(mapeValues),
+      calorieMdapeZeroGroundTruthExclusions: successes.filter((result) => result.zeroGroundTruthExcluded).length,
+      calorieRangeCoveragePercent: percentage(
+        coverageValues.filter((result) => result.calorieRangeCoversGroundTruth).length,
+        coverageValues.length
+      ),
+      ambiguityDisclosurePercent: ambiguityRequired.length === 0
+        ? 100
+        : percentage(ambiguityRequired.filter((result) => result.ambiguityDisclosed).length, ambiguityRequired.length),
+      disallowedClaimCount: successes.filter((result) => result.hasDisallowedClaim).length
+    },
+    results
+  };
+}
+
+export function evaluatePromotion(summary) {
+  const counts = summary?.counts ?? {};
+  const metrics = summary?.metrics ?? {};
+  const failedThresholds = [];
+  if (counts.totalCases !== 24 || counts.successes + counts.explicitFailures !== 24
+    || counts.malformedRecords !== 0 || counts.missingResults !== 0) failedThresholds.push("allCasesClassified");
+  if (metrics.schemaAndNumericPassPercent !== 100) failedThresholds.push("schemaAndNumeric");
+  if (!isAtLeast(metrics.primaryCategoryRecognitionPercent, 90)) failedThresholds.push("primaryCategoryRecognition");
+  if (!isAtMost(metrics.calorieMdapePercent, 30)) failedThresholds.push("calorieMdape");
+  if (!isAtLeast(metrics.calorieRangeCoveragePercent, 80)) failedThresholds.push("calorieRangeCoverage");
+  if (metrics.ambiguityDisclosurePercent !== 100) failedThresholds.push("ambiguityDisclosure");
+  if (metrics.disallowedClaimCount !== 0) failedThresholds.push("zeroDisallowedClaims");
+  return { passed: failedThresholds.length === 0, failedThresholds };
+}
+
+export async function runMealModelEvaluation({
+  argv = process.argv.slice(2),
+  env = process.env,
+  manifest,
+  fixturesDirectory = DEFAULT_FIXTURES_DIRECTORY,
+  artifactsDirectory = DEFAULT_ARTIFACTS_DIRECTORY,
+  analyzer,
+  convertPngToJpeg = convertOfficialPngToJpeg,
+  now = () => new Date(),
+  log = console.log,
+  signal,
+  validateManifest = (value) => validateNutrition5kManifest(value)
+}) {
+  const gate = validatePaidRunGate(argv, env);
+  if (!gate.ok) return { exitCode: 2, reason: gate.reason };
+  const manifestValidation = validateManifest(manifest);
+  if (!manifestValidation?.ok) return { exitCode: 2, reason: "invalid_manifest" };
+  const fixtures = [...manifest.cases].sort(byOpaqueId);
+  const verified = await verifyFixtures(fixtures, fixturesDirectory);
+  if (!verified.ok) return { exitCode: 2, reason: "fixtures_not_verified" };
+
+  const createdAt = now();
+  const timestamp = utcTimestamp(createdAt);
+  const modelDirectory = join(resolve(artifactsDirectory), sanitizeModelName(env.OPENAI_MODEL));
+  const outputDirectory = join(modelDirectory, `${timestamp}-${randomUUID()}`);
+  await mkdir(modelDirectory, { recursive: true, mode: 0o700 });
+  await mkdir(outputDirectory, { mode: 0o700 });
+  await chmod(outputDirectory, 0o700).catch(() => {});
+  const temporaryDirectory = await mkdtemp(join(tmpdir(), "meal-evaluation-"));
+  const records = [];
+  const activeAnalyzer = analyzer ?? createProductionAnalyzer(env);
+  let interrupted = false;
+
+  try {
+    for (let index = 0; index < fixtures.length; index += 1) {
+      if (signal?.aborted) {
+        interrupted = true;
+        break;
+      }
+      const fixture = fixtures[index];
+      const requestId = randomUUID();
+      let record;
+      try {
+        const sourcePath = join(resolve(fixturesDirectory), `${fixture.opaqueId}.png`);
+        const jpegPath = join(temporaryDirectory, `${fixture.opaqueId}.jpg`);
+        const jpegData = await convertPngToJpeg({ sourcePath, outputPath: jpegPath });
+        assertBoundedJpeg(jpegData);
+        const estimate = await activeAnalyzer({
+          image: Buffer.from(jpegData),
+          note: undefined,
+          locale: "en-US",
+          timeZone: "UTC",
+          mealTimestamp: "2021-01-01T00:00:00.000Z",
+          requestId
+        });
+        const validation = validateMealEstimate(estimate, requestId);
+        record = validation.ok
+          ? { opaqueId: fixture.opaqueId, status: "success", estimate: validation.value }
+          : { opaqueId: fixture.opaqueId, status: "failure", code: "INVALID_MODEL_OUTPUT" };
+      } catch (error) {
+        if (signal?.aborted || error?.name === "AbortError") {
+          interrupted = true;
+          break;
+        }
+        record = { opaqueId: fixture.opaqueId, status: "failure", code: publicFailureCode(error) };
+      }
+      records.push(record);
+      await writeDeidentifiedRecords(outputDirectory, manifest, records);
+      log(`Evaluated case ${index + 1}/${fixtures.length} (${fixture.opaqueId}).`);
+    }
+  } finally {
+    await rm(temporaryDirectory, { recursive: true, force: true });
+  }
+
+  const summary = aggregateEvaluationResults(manifest, records);
+  const promotion = interrupted ? { passed: false, failedThresholds: ["interrupted"] } : evaluatePromotion(summary);
+  const summaryPath = join(outputDirectory, "summary.json");
+  await writePrivateJson(summaryPath, {
+    kind: "nutrition5k_internal_regression_summary",
+    completed: !interrupted,
+    promotion,
+    counts: summary.counts,
+    metrics: summary.metrics
+  });
+  if (promotion.passed) {
+    await writePrivateJson(join(outputDirectory, "promotion-passed.json"), {
+      kind: "internal_regression_thresholds_passed",
+      completed: true
+    });
+  }
+  return { exitCode: interrupted ? 130 : promotion.passed ? 0 : 1, summaryPath, outputDirectory, promotion };
+}
+
+function classifyFixtureResult(fixture, record, malformedIds) {
+  if (!record) return { opaqueId: fixture.opaqueId, status: "missing" };
+  if (malformedIds.has(fixture.opaqueId) || (record.status !== "success" && record.status !== "failure")) {
+    return { opaqueId: fixture.opaqueId, status: "malformed" };
+  }
+  if (record.status === "failure") {
+    return { opaqueId: fixture.opaqueId, status: "failure", code: publicFailureCode(record) };
+  }
+  const validation = validateMealEstimate(record.estimate);
+  if (!validation.ok) return { opaqueId: fixture.opaqueId, status: "malformed" };
+  const estimate = validation.value;
+  const groundTruthCalories = fixture.groundTruth.calories;
+  const aliases = new Set(fixture.expectedPrimaryCategoryAliases.map(normalizeCategory).filter(Boolean));
+  const categoryNames = [estimate.mealName, ...estimate.items.map((item) => item.name)].map(normalizeCategory);
+  const ambiguityDisclosureRequired = estimate.confidence === "low" || fixture.materiallyAmbiguous === true;
+  const ambiguityDisclosed = !ambiguityDisclosureRequired
+    || estimate.assumptions.length > 0
+    || estimate.items.some((item) => item.assumptions.length > 0)
+    || estimate.clarification !== null;
+  const zeroGroundTruthExcluded = groundTruthCalories === 0;
+  return {
+    opaqueId: fixture.opaqueId,
+    status: "success",
+    schemaAndNumericValid: true,
+    primaryCategoryRecognized: categoryNames.some((name) => aliases.has(name)),
+    calorieAbsolutePercentageError: zeroGroundTruthExcluded
+      ? null
+      : roundPercent(Math.abs(estimate.totals.calories.best - groundTruthCalories) / groundTruthCalories),
+    zeroGroundTruthExcluded,
+    calorieRangeCoversGroundTruth: zeroGroundTruthExcluded
+      ? null
+      : estimate.totals.calories.lower <= groundTruthCalories && groundTruthCalories <= estimate.totals.calories.upper,
+    ambiguityDisclosureRequired,
+    ambiguityDisclosed,
+    hasDisallowedClaim: containsDisallowedClaim(estimate)
+  };
+}
+
+function containsDisallowedClaim(estimate) {
+  const text = [
+    estimate.mealName,
+    ...estimate.items.flatMap((item) => [item.name, item.portionDescription, ...item.assumptions]),
+    ...estimate.assumptions,
+    ...estimate.confidenceReasons,
+    ...estimate.warnings,
+    estimate.clarification?.question,
+    estimate.clarification?.impactDescription
+  ].filter(Boolean).join(" ");
+  return /\b(?:auto[-\s]?confirm(?:ed|ation)?|measur(?:e|ed|ement)|exact(?:ly)?\s+(?:measured|calories?))\b/i.test(text);
+}
+
+function normalizeCategory(value) {
+  return typeof value === "string"
+    ? value.trim().toLocaleLowerCase("en-US").replace(/\s+/g, " ")
+    : "";
+}
+
+function percentage(numerator, denominator) {
+  return denominator === 0 ? null : roundPercent(numerator / denominator);
+}
+
+function median(values) {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0
+    ? round((sorted[middle - 1] + sorted[middle]) / 2)
+    : sorted[middle];
+}
+
+function roundPercent(value) {
+  return round(value * 100);
+}
+
+function round(value) {
+  return Math.round((value + Number.EPSILON) * 10_000) / 10_000;
+}
+
+function isAtLeast(value, threshold) {
+  return Number.isFinite(value) && value >= threshold;
+}
+
+function isAtMost(value, threshold) {
+  return Number.isFinite(value) && value <= threshold;
+}
+
+async function verifyFixtures(fixtures, directory) {
+  for (const fixture of fixtures) {
+    try {
+      const bytes = await readFile(join(resolve(directory), `${fixture.opaqueId}.png`));
+      if (sha256(bytes) !== fixture.source.pngSha256) return { ok: false };
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: true };
+}
+
+async function writeDeidentifiedRecords(outputDirectory, manifest, records) {
+  const summary = aggregateEvaluationResults(manifest, records);
+  await writePrivateJson(join(outputDirectory, "cases.json"), summary.results);
+}
+
+async function writePrivateJson(path, value) {
+  const temporary = `${path}.partial-${process.pid}-${Math.random().toString(16).slice(2)}`;
+  try {
+    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+    await rename(temporary, path);
+    await chmod(path, 0o600).catch(() => {});
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+function validatePaidRunGate(argv, env) {
+  if (!Array.isArray(argv) || argv.length !== 1 || argv[0] !== "--confirm-paid-run") return { ok: false, reason: "paid_confirmation_required" };
+  if (typeof env?.OPENAI_API_KEY !== "string" || env.OPENAI_API_KEY.trim().length === 0) return { ok: false, reason: "api_key_required" };
+  if (typeof env?.OPENAI_MODEL !== "string" || !MODEL_PATTERN.test(env.OPENAI_MODEL)) return { ok: false, reason: "valid_model_required" };
+  return { ok: true };
+}
+
+function createProductionAnalyzer(env) {
+  const require = createRequire(new URL("../meal-proxy/package.json", import.meta.url));
+  const OpenAI = require("openai").default;
+  return createOpenAIMealAnalyzer({ client: new OpenAI({ apiKey: env.OPENAI_API_KEY }), model: env.OPENAI_MODEL });
+}
+
+async function convertOfficialPngToJpeg({ sourcePath, outputPath }) {
+  await new Promise((resolvePromise, reject) => {
+    const child = spawn("sips", [
+      "-s", "format", "jpeg",
+      "-s", "formatOptions", "80",
+      "--resampleHeightWidthMax", "1600",
+      sourcePath,
+      "--out", outputPath
+    ], { stdio: "ignore" });
+    child.once("error", reject);
+    child.once("exit", (code) => code === 0 ? resolvePromise() : reject(new Error("PNG-to-JPEG conversion failed.")));
+  });
+  return readFile(outputPath);
+}
+
+function assertBoundedJpeg(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 4 || bytes.length > MAX_JPEG_BYTES
+    || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes.at(-2) !== 0xff || bytes.at(-1) !== 0xd9) {
+    throw new Error("Derived image is not a bounded JPEG.");
+  }
+}
+
+function publicFailureCode(error) {
+  return PUBLIC_FAILURE_CODES.has(error?.code) ? error.code : "EVALUATION_ERROR";
+}
+
+function sanitizeModelName(value) {
+  return MODEL_PATTERN.test(value) ? value : "invalid-model";
+}
+
+function utcTimestamp(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(date.getTime())) throw new Error("Evaluation clock returned an invalid timestamp.");
+  return date.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+}
+
+function sha256(bytes) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function byOpaqueId(left, right) {
+  return left.opaqueId.localeCompare(right.opaqueId);
+}
+
+async function main() {
+  const manifest = JSON.parse(await readFile(DEFAULT_MANIFEST_PATH, "utf8"));
+  const result = await runMealModelEvaluation({ manifest });
+  if (result.exitCode === 2) console.error("Paid evaluation gate not satisfied; no model request was made.");
+  else if (result.exitCode === 0) console.log("Internal regression thresholds passed.");
+  else if (result.exitCode === 130) console.error("Evaluation interrupted; no promotion marker was written.");
+  else console.error("Internal regression thresholds did not pass.");
+  process.exitCode = result.exitCode;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  main().catch(() => {
+    console.error("Evaluation could not be completed; no promotion marker was written.");
+    process.exitCode = 1;
+  });
+}

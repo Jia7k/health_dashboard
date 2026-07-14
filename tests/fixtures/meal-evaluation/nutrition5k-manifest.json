@@ -1,0 +1,608 @@
+{
+  "schemaVersion": 1,
+  "dataset": "Nutrition5k",
+  "sourceRepositoryUrl": "https://github.com/google-research-datasets/Nutrition5k",
+  "sourceRepositoryRevision": "c1f80d7227568cd2e3e8dd6ea214f6b08d5cccf1",
+  "sourceRepositoryStatus": "Archived read-only on 2026-04-19; the repository and official public GCS bucket remain readable.",
+  "metadataSources": [
+    {
+      "objectPath": "metadata/dish_metadata_cafe1.csv",
+      "generation": "1623822481670671",
+      "size": 2206282,
+      "sha256": "881df31f27c2343d0ce219964527e0796f6ddadd60701ce6840fa801e8c2a960"
+    },
+    {
+      "objectPath": "metadata/dish_metadata_cafe2.csv",
+      "generation": "1623822481309779",
+      "size": 101817,
+      "sha256": "ef9f800d7b9c2e7e9a9e7cda5cbb4cfe51c760a8c1af4c05786ccf051bf5d77d"
+    },
+    {
+      "objectPath": "dish_ids/splits/rgb_test_ids.txt",
+      "generation": "1623822481321743",
+      "size": 11344,
+      "sha256": "560ff0eedb1a2027c21f5da3a4c38a53fa201c87d108e76b11cceaa1d956ac8e"
+    }
+  ],
+  "splitSource": {
+    "objectPath": "dish_ids/splits/rgb_test_ids.txt",
+    "generation": "1623822481321743",
+    "size": 11344,
+    "sha256": "560ff0eedb1a2027c21f5da3a4c38a53fa201c87d108e76b11cceaa1d956ac8e"
+  },
+  "selectionProcedure": "From the verified official rgb_test_ids.txt split, intersect dish IDs with official GCS overhead prefixes and joined official cafe1/cafe2 metadata. Exclude zero-calorie rows. Sort the 506 eligible held-out overhead-RGB dishes by total calories then dish ID, split rank positions into four contiguous quartiles using floor(q*n/4) boundaries, and within each quartile sort by ingredient count then dish ID. Select positions 0, 1, middle-1, middle, -2, and -1, producing two low-, two middle-, and two high-ingredient-count plates per quartile. For each selected dish, aliases are the exact official ingredient names whose per-ingredient calories are at least half of the row maximum per-ingredient calorie contribution, lowercased and deduplicated; evaluator matching uses exact normalized equality only.",
+  "attribution": {
+    "citation": "Thames, Q. et al. Nutrition5k: Towards Automatic Nutritional Understanding of Generic Food. CVPR 2021, pp. 8903-8911.",
+    "paperUrl": "https://openaccess.thecvf.com/content/CVPR2021/html/Thames_Nutrition5k_Towards_Automatic_Nutritional_Understanding_of_Generic_Food_CVPR_2021_paper.html",
+    "repositoryUrl": "https://github.com/google-research-datasets/Nutrition5k",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0/legalcode",
+    "limitation": "Nutrition5k was collected in a few California, USA cafeterias; it is an internal regression benchmark, not validation for Singapore cuisine or proof that one photo measures nutrition."
+  },
+  "cases": [
+    {
+      "opaqueId": "n5k-01",
+      "dishId": "dish_1557862696",
+      "split": "rgb_test",
+      "calorieQuartile": 1,
+      "groundTruth": {
+        "calories": 19.25,
+        "proteinGrams": 1.386,
+        "carbohydrateGrams": 3.85,
+        "fatGrams": 0.231
+      },
+      "ingredientCount": 1,
+      "expectedPrimaryCategoryAliases": [
+        "cauliflower"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1557862696/rgb.png",
+        "generation": "1623824485226716",
+        "size": 391780,
+        "pngSha256": "5ff3788f8647a4b782ef46659777b9e28f0868f880b7b390236e99d222fddbe9",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1557862696%2Frgb.png?generation=1623824485226716&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-02",
+      "dishId": "dish_1557936599",
+      "split": "rgb_test",
+      "calorieQuartile": 1,
+      "groundTruth": {
+        "calories": 22.049999,
+        "proteinGrams": 1.512,
+        "carbohydrateGrams": 4.41,
+        "fatGrams": 0.252
+      },
+      "ingredientCount": 1,
+      "expectedPrimaryCategoryAliases": [
+        "broccoli"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1557936599/rgb.png",
+        "generation": "1623824493096218",
+        "size": 418618,
+        "pngSha256": "3400226ec39a69615efd4d6a31bc7c0f24954449fc93de671026ce691d523078",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1557936599%2Frgb.png?generation=1623824493096218&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-03",
+      "dishId": "dish_1559849020",
+      "split": "rgb_test",
+      "calorieQuartile": 1,
+      "groundTruth": {
+        "calories": 46.23,
+        "proteinGrams": 0.469,
+        "carbohydrateGrams": 12.06,
+        "fatGrams": 0.134
+      },
+      "ingredientCount": 1,
+      "expectedPrimaryCategoryAliases": [
+        "grapes"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1559849020/rgb.png",
+        "generation": "1623824471387382",
+        "size": 380148,
+        "pngSha256": "e96853a9a61749b0e973732cc992a80bfdbc329f20df43def0213ffa2d3cde6f",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1559849020%2Frgb.png?generation=1623824471387382&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-04",
+      "dishId": "dish_1559934477",
+      "split": "rgb_test",
+      "calorieQuartile": 1,
+      "groundTruth": {
+        "calories": 25.08,
+        "proteinGrams": 1.824,
+        "carbohydrateGrams": 2.451,
+        "fatGrams": 1.197
+      },
+      "ingredientCount": 1,
+      "expectedPrimaryCategoryAliases": [
+        "caesar salad"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1559934477/rgb.png",
+        "generation": "1623824484471657",
+        "size": 599866,
+        "pngSha256": "9f2101d1394113c82abfb89f88214ebb1245bf600e512af6c8ce6414d20305dd",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1559934477%2Frgb.png?generation=1623824484471657&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-05",
+      "dishId": "dish_1562876494",
+      "split": "rgb_test",
+      "calorieQuartile": 1,
+      "groundTruth": {
+        "calories": 40.10693,
+        "proteinGrams": 6.487736,
+        "carbohydrateGrams": 0.542953,
+        "fatGrams": 1.171626
+      },
+      "ingredientCount": 14,
+      "expectedPrimaryCategoryAliases": [
+        "chicken"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1562876494/rgb.png",
+        "generation": "1623824455217027",
+        "size": 273365,
+        "pngSha256": "0436fb15a933def224b66d8c8c898082e3411f0e4fb4ab041a61c50e494fa693",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1562876494%2Frgb.png?generation=1623824455217027&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-06",
+      "dishId": "dish_1562876531",
+      "split": "rgb_test",
+      "calorieQuartile": 1,
+      "groundTruth": {
+        "calories": 66.066925,
+        "proteinGrams": 8.375736,
+        "carbohydrateGrams": 3.079953,
+        "fatGrams": 2.410626
+      },
+      "ingredientCount": 15,
+      "expectedPrimaryCategoryAliases": [
+        "chicken",
+        "caesar salad"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1562876531/rgb.png",
+        "generation": "1623824480188138",
+        "size": 318835,
+        "pngSha256": "56998d5f1d4440d44caae82d9c3e745af19e6c1ba41e6e8614cded7cffdbe44e",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1562876531%2Frgb.png?generation=1623824480188138&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-07",
+      "dishId": "dish_1557862345",
+      "split": "rgb_test",
+      "calorieQuartile": 2,
+      "groundTruth": {
+        "calories": 103.949997,
+        "proteinGrams": 19.530001,
+        "carbohydrateGrams": 0,
+        "fatGrams": 2.268
+      },
+      "ingredientCount": 1,
+      "expectedPrimaryCategoryAliases": [
+        "chicken"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1557862345/rgb.png",
+        "generation": "1623824467996667",
+        "size": 407501,
+        "pngSha256": "9bb881a94badc4b005a2f7eec9c7ae07871d7e085aa432abd6765d0a270dbefa",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1557862345%2Frgb.png?generation=1623824467996667&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-08",
+      "dishId": "dish_1557936555",
+      "split": "rgb_test",
+      "calorieQuartile": 2,
+      "groundTruth": {
+        "calories": 149.279999,
+        "proteinGrams": 12,
+        "carbohydrateGrams": 1.152,
+        "fatGrams": 10.08
+      },
+      "ingredientCount": 1,
+      "expectedPrimaryCategoryAliases": [
+        "eggs"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1557936555/rgb.png",
+        "generation": "1623824460675947",
+        "size": 410459,
+        "pngSha256": "7d986c456513bde7383d5c3295ad68a021d7f32e91f8002f658b0e924981937a",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1557936555%2Frgb.png?generation=1623824460675947&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-09",
+      "dishId": "dish_1566849923",
+      "split": "rgb_test",
+      "calorieQuartile": 2,
+      "groundTruth": {
+        "calories": 127.970001,
+        "proteinGrams": 2.093,
+        "carbohydrateGrams": 16.214001,
+        "fatGrams": 7.515
+      },
+      "ingredientCount": 3,
+      "expectedPrimaryCategoryAliases": [
+        "olives"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1566849923/rgb.png",
+        "generation": "1623824478383308",
+        "size": 412484,
+        "pngSha256": "826b538d16424069ccb25b96e38b79748c582cf9bae8331811cd823182faa337",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1566849923%2Frgb.png?generation=1623824478383308&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-10",
+      "dishId": "dish_1558110478",
+      "split": "rgb_test",
+      "calorieQuartile": 2,
+      "groundTruth": {
+        "calories": 205.438995,
+        "proteinGrams": 8.301001,
+        "carbohydrateGrams": 27.931999,
+        "fatGrams": 6.801
+      },
+      "ingredientCount": 4,
+      "expectedPrimaryCategoryAliases": [
+        "eggs",
+        "yam"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1558110478/rgb.png",
+        "generation": "1623824476334563",
+        "size": 477527,
+        "pngSha256": "546888529752e831ffa737a19e005f9c21c685e39263c33c40f19ee632c461ea",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1558110478%2Frgb.png?generation=1623824476334563&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-11",
+      "dishId": "dish_1560456348",
+      "split": "rgb_test",
+      "calorieQuartile": 2,
+      "groundTruth": {
+        "calories": 210.282761,
+        "proteinGrams": 29.940079,
+        "carbohydrateGrams": 4.561613,
+        "fatGrams": 7.533189
+      },
+      "ingredientCount": 22,
+      "expectedPrimaryCategoryAliases": [
+        "chicken"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1560456348/rgb.png",
+        "generation": "1623824476726661",
+        "size": 408712,
+        "pngSha256": "3261809c917a37ab8bebc8833fcb22a6d3a855b36dedf88ed94faf6dbd3eb7ae",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1560456348%2Frgb.png?generation=1623824476726661&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-12",
+      "dishId": "dish_1561574848",
+      "split": "rgb_test",
+      "calorieQuartile": 2,
+      "groundTruth": {
+        "calories": 182.258301,
+        "proteinGrams": 18.055315,
+        "carbohydrateGrams": 4.81575,
+        "fatGrams": 10.234437
+      },
+      "ingredientCount": 30,
+      "expectedPrimaryCategoryAliases": [
+        "chicken"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1561574848/rgb.png",
+        "generation": "1623824474172469",
+        "size": 437975,
+        "pngSha256": "d2f0f25d1a3b3f25324692331dbea961db86e7165c3d022090a03d01c61d7cf7",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1561574848%2Frgb.png?generation=1623824474172469&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-13",
+      "dishId": "dish_1557862738",
+      "split": "rgb_test",
+      "calorieQuartile": 3,
+      "groundTruth": {
+        "calories": 319.779999,
+        "proteinGrams": 29.5,
+        "carbohydrateGrams": 0,
+        "fatGrams": 22.42
+      },
+      "ingredientCount": 1,
+      "expectedPrimaryCategoryAliases": [
+        "steak"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1557862738/rgb.png",
+        "generation": "1623824465047023",
+        "size": 412017,
+        "pngSha256": "1f9331d6ae9051da3b1520ec76a3378ab0fe4fb1c82f86cb4bcc2d5a650e9931",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1557862738%2Frgb.png?generation=1623824465047023&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-14",
+      "dishId": "dish_1558113477",
+      "split": "rgb_test",
+      "calorieQuartile": 3,
+      "groundTruth": {
+        "calories": 289.050018,
+        "proteinGrams": 11.200001,
+        "carbohydrateGrams": 11.35,
+        "fatGrams": 24.75
+      },
+      "ingredientCount": 1,
+      "expectedPrimaryCategoryAliases": [
+        "almonds"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1558113477/rgb.png",
+        "generation": "1623824444144453",
+        "size": 444129,
+        "pngSha256": "da9959cdd91797ca3d7bb3d119eaecb07adf4e8bd797334d5c93ef57a5cd3d22",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1558113477%2Frgb.png?generation=1623824444144453&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-15",
+      "dishId": "dish_1566838407",
+      "split": "rgb_test",
+      "calorieQuartile": 3,
+      "groundTruth": {
+        "calories": 358.947601,
+        "proteinGrams": 9.731463,
+        "carbohydrateGrams": 62.420345,
+        "fatGrams": 9.825659
+      },
+      "ingredientCount": 6,
+      "expectedPrimaryCategoryAliases": [
+        "pineapple",
+        "scrambled eggs",
+        "sweet potato",
+        "berries"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1566838407/rgb.png",
+        "generation": "1623824482702967",
+        "size": 383899,
+        "pngSha256": "f040af5a2af7dd6f20037cc7dbc1c94ee5ed2d79240381754e71d7f99f33eaa5",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1566838407%2Frgb.png?generation=1623824482702967&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-16",
+      "dishId": "dish_1564588919",
+      "split": "rgb_test",
+      "calorieQuartile": 3,
+      "groundTruth": {
+        "calories": 335.944183,
+        "proteinGrams": 25.093241,
+        "carbohydrateGrams": 41.001797,
+        "fatGrams": 7.606813
+      },
+      "ingredientCount": 7,
+      "expectedPrimaryCategoryAliases": [
+        "egg whites",
+        "blueberries",
+        "sweet potato",
+        "chia seeds"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1564588919/rgb.png",
+        "generation": "1623824492770870",
+        "size": 364547,
+        "pngSha256": "dfe7c94cdb4c09c45ef1c3e20472b53e8199d511a4455ece510c21ffaa0e0799",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1564588919%2Frgb.png?generation=1623824492770870&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-17",
+      "dishId": "dish_1563996509",
+      "split": "rgb_test",
+      "calorieQuartile": 3,
+      "groundTruth": {
+        "calories": 365.184875,
+        "proteinGrams": 32.752163,
+        "carbohydrateGrams": 19.300793,
+        "fatGrams": 17.874498
+      },
+      "ingredientCount": 24,
+      "expectedPrimaryCategoryAliases": [
+        "chicken",
+        "roasted potatoes"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1563996509/rgb.png",
+        "generation": "1623824454469966",
+        "size": 419318,
+        "pngSha256": "0b63667857ca23483b7392a46f366759dc9624e2c125bd36c6e2a53d4a3e0a1e",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1563996509%2Frgb.png?generation=1623824454469966&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-18",
+      "dishId": "dish_1563565454",
+      "split": "rgb_test",
+      "calorieQuartile": 3,
+      "groundTruth": {
+        "calories": 350.788818,
+        "proteinGrams": 22.234623,
+        "carbohydrateGrams": 26.577688,
+        "fatGrams": 22.686897
+      },
+      "ingredientCount": 28,
+      "expectedPrimaryCategoryAliases": [
+        "ground turkey",
+        "corn on the cob",
+        "olive oil"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1563565454/rgb.png",
+        "generation": "1623824461334311",
+        "size": 406349,
+        "pngSha256": "8812898f18f957c547d42a65569e4075a39efdd1895be57aadea87cb0a928d32",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1563565454%2Frgb.png?generation=1623824461334311&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-19",
+      "dishId": "dish_1558372948",
+      "split": "rgb_test",
+      "calorieQuartile": 4,
+      "groundTruth": {
+        "calories": 687.939026,
+        "proteinGrams": 26.656,
+        "carbohydrateGrams": 27.013,
+        "fatGrams": 58.904999
+      },
+      "ingredientCount": 1,
+      "expectedPrimaryCategoryAliases": [
+        "almonds"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1558372948/rgb.png",
+        "generation": "1623824449277406",
+        "size": 455037,
+        "pngSha256": "4181a90b0f03fea066f8495105a8a1daf062d6f19a3545830b9c9d76b3c6b878",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1558372948%2Frgb.png?generation=1623824449277406&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-20",
+      "dishId": "dish_1558375667",
+      "split": "rgb_test",
+      "calorieQuartile": 4,
+      "groundTruth": {
+        "calories": 687.939026,
+        "proteinGrams": 26.656,
+        "carbohydrateGrams": 27.013,
+        "fatGrams": 58.904999
+      },
+      "ingredientCount": 1,
+      "expectedPrimaryCategoryAliases": [
+        "almonds"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1558375667/rgb.png",
+        "generation": "1623824447177870",
+        "size": 529649,
+        "pngSha256": "5ccbc7b46369827e5fad8f2bd3b1244d5f40a6e27cb00b1c0d049e13e9c4a7f0",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1558375667%2Frgb.png?generation=1623824447177870&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-21",
+      "dishId": "dish_1563551194",
+      "split": "rgb_test",
+      "calorieQuartile": 4,
+      "groundTruth": {
+        "calories": 471.643555,
+        "proteinGrams": 27.842804,
+        "carbohydrateGrams": 57.670921,
+        "fatGrams": 14.045855
+      },
+      "ingredientCount": 8,
+      "expectedPrimaryCategoryAliases": [
+        "bagels"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1563551194/rgb.png",
+        "generation": "1623824467792658",
+        "size": 369149,
+        "pngSha256": "389f3916d204fbc6708b84e255c11f7d998c4ac27e7ff46b0ae5e77351c51f8f",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1563551194%2Frgb.png?generation=1623824467792658&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-22",
+      "dishId": "dish_1563898107",
+      "split": "rgb_test",
+      "calorieQuartile": 4,
+      "groundTruth": {
+        "calories": 440.69339,
+        "proteinGrams": 25.451927,
+        "carbohydrateGrams": 34.801258,
+        "fatGrams": 23.117477
+      },
+      "ingredientCount": 8,
+      "expectedPrimaryCategoryAliases": [
+        "scrambled eggs"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1563898107/rgb.png",
+        "generation": "1623824476649155",
+        "size": 428838,
+        "pngSha256": "f7522fd5fa4b6d6f05b308dca1c231ba086e154eebc6725ab00e3297582210ad",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1563898107%2Frgb.png?generation=1623824476649155&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-23",
+      "dishId": "dish_1563221157",
+      "split": "rgb_test",
+      "calorieQuartile": 4,
+      "groundTruth": {
+        "calories": 418.152008,
+        "proteinGrams": 33.805244,
+        "carbohydrateGrams": 23.968084,
+        "fatGrams": 21.499546
+      },
+      "ingredientCount": 29,
+      "expectedPrimaryCategoryAliases": [
+        "pork"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1563221157/rgb.png",
+        "generation": "1623824468207951",
+        "size": 433691,
+        "pngSha256": "4b8ca73536b643b7cb0f6a080a83cc6d800eacbe2893e206701c833c6c786ca0",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1563221157%2Frgb.png?generation=1623824468207951&alt=media"
+      }
+    },
+    {
+      "opaqueId": "n5k-24",
+      "dishId": "dish_1563565508",
+      "split": "rgb_test",
+      "calorieQuartile": 4,
+      "groundTruth": {
+        "calories": 403.862,
+        "proteinGrams": 26.264353,
+        "carbohydrateGrams": 32.026699,
+        "fatGrams": 24.761736
+      },
+      "ingredientCount": 31,
+      "expectedPrimaryCategoryAliases": [
+        "ground turkey",
+        "olive oil",
+        "corn on the cob"
+      ],
+      "source": {
+        "objectPath": "nutrition5k_dataset/imagery/realsense_overhead/dish_1563565508/rgb.png",
+        "generation": "1623824462921286",
+        "size": 420929,
+        "pngSha256": "ae8907bfa7edb69771b7cd557977a933d7974f74202d107a8d82cee231af4b0d",
+        "url": "https://storage.googleapis.com/download/storage/v1/b/nutrition5k_dataset/o/nutrition5k_dataset%2Fimagery%2Frealsense_overhead%2Fdish_1563565508%2Frgb.png?generation=1623824462921286&alt=media"
+      }
+    }
+  ]
+}
