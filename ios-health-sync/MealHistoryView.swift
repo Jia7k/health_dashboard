@@ -2,6 +2,9 @@ import SwiftUI
 
 struct MealHistoryView: View {
     @ObservedObject var coordinator: AppCoordinator
+    let onTakePhoto: () -> Void
+    let onChoosePhoto: () -> Void
+    let onUseTestPhoto: (() -> Void)?
     let onManualEntry: () -> Void
     let onEdit: (Meal) -> Void
     @State private var mealToDelete: Meal?
@@ -49,13 +52,30 @@ struct MealHistoryView: View {
             Label("Meal actions", systemImage: "fork.knife.circle.fill")
                 .font(.headline)
                 .foregroundStyle(.cyan)
-            Button(action: onManualEntry) {
-                Label("Manual Entry", systemImage: "square.and.pencil")
+            Button(action: onTakePhoto) {
+                Label("Take Photo", systemImage: "camera")
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
             .tint(.cyan)
             .foregroundStyle(.black)
+            Button(action: onChoosePhoto) {
+                Label("Choose Photo", systemImage: "photo.on.rectangle")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            if let onUseTestPhoto {
+                Button(action: onUseTestPhoto) {
+                    Label("Use test photo", systemImage: "testtube.2")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+            }
+            Button(action: onManualEntry) {
+                Label("Manual Entry", systemImage: "square.and.pencil")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)

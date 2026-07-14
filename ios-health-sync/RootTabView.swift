@@ -10,10 +10,41 @@ struct RootTabView: View {
     }
 
     @ObservedObject var coordinator: AppCoordinator
+    let photoPreprocessor: any PhotoPreprocessing
+    @ObservedObject var consentStore: AIConsentStore
+    @ObservedObject var aiSettings: AISettingsStore
+    let fixtureMealPhoto: Data?
     @Environment(\.scenePhase) private var scenePhase
     @State private var selection: AppTab = .today
     @State private var showsMealActions = false
     @State private var mealEditor: MealEditorRequest?
+    @State private var mealCapture: MealCaptureRequest?
+    @State private var opensManualEntryAfterCapture = false
+
+    init(coordinator: AppCoordinator) {
+        let preferences = UserDefaultsAISettingsPreferences()
+        self.init(
+            coordinator: coordinator,
+            photoPreprocessor: PhotoPreprocessor(),
+            consentStore: AIConsentStore(preferences: preferences),
+            aiSettings: AISettingsStore(preferences: preferences),
+            fixtureMealPhoto: nil
+        )
+    }
+
+    init(
+        coordinator: AppCoordinator,
+        photoPreprocessor: any PhotoPreprocessing,
+        consentStore: AIConsentStore,
+        aiSettings: AISettingsStore,
+        fixtureMealPhoto: Data?
+    ) {
+        _coordinator = ObservedObject(wrappedValue: coordinator)
+        self.photoPreprocessor = photoPreprocessor
+        _consentStore = ObservedObject(wrappedValue: consentStore)
+        _aiSettings = ObservedObject(wrappedValue: aiSettings)
+        self.fixtureMealPhoto = fixtureMealPhoto
+    }
 
     var body: some View {
         TabView(selection: $selection) {
@@ -33,6 +64,9 @@ struct RootTabView: View {
 
             MealHistoryView(
                 coordinator: coordinator,
+                onTakePhoto: { openCapture(.camera) },
+                onChoosePhoto: { openCapture(.library) },
+                onUseTestPhoto: fixtureMealPhoto == nil ? nil : { openCapture(.fixture) },
                 onManualEntry: { mealEditor = MealEditorRequest(meal: nil) },
                 onEdit: { mealEditor = MealEditorRequest(meal: $0) }
             )
@@ -49,7 +83,11 @@ struct RootTabView: View {
                         .accessibilityLabel("Sleep")
                 }
 
-            MoreView(coordinator: coordinator)
+            MoreView(
+                coordinator: coordinator,
+                aiSettings: aiSettings,
+                consentStore: consentStore
+            )
                 .tag(AppTab.more)
                 .tabItem {
                     Label("More", systemImage: "ellipsis.circle")
@@ -61,6 +99,11 @@ struct RootTabView: View {
         .toolbarBackground(.visible, for: .tabBar)
         .preferredColorScheme(.dark)
         .confirmationDialog("Log meal", isPresented: $showsMealActions, titleVisibility: .visible) {
+            Button("Take Photo") { openCapture(.camera) }
+            Button("Choose Photo") { openCapture(.library) }
+            if fixtureMealPhoto != nil {
+                Button("Use test photo") { openCapture(.fixture) }
+            }
             Button("Manual Entry") {
                 mealEditor = MealEditorRequest(meal: nil)
             }
@@ -71,6 +114,19 @@ struct RootTabView: View {
                 meal: request.meal,
                 mealDate: coordinator.currentMealDate,
                 onSave: saveMeal
+            )
+        }
+        .sheet(item: $mealCapture, onDismiss: openQueuedManualEntry) { request in
+            MealCaptureView(
+                initialSource: request.source,
+                preprocessor: photoPreprocessor,
+                fixtureJPEG: fixtureMealPhoto,
+                consent: consentStore,
+                onManualEntry: {
+                    opensManualEntryAfterCapture = true
+                    mealCapture = nil
+                },
+                onClose: { mealCapture = nil }
             )
         }
         .task {
@@ -90,6 +146,16 @@ struct RootTabView: View {
         } catch {
             return error.localizedDescription
         }
+    }
+
+    private func openCapture(_ source: MealPhotoSourceChoice) {
+        mealCapture = MealCaptureRequest(source: source)
+    }
+
+    private func openQueuedManualEntry() {
+        guard opensManualEntryAfterCapture else { return }
+        opensManualEntryAfterCapture = false
+        mealEditor = MealEditorRequest(meal: nil)
     }
 }
 

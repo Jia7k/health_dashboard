@@ -1,3 +1,6 @@
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import HabitHealthSync
 
@@ -606,6 +609,281 @@ final class MealAnalysisTests: XCTestCase {
             XCTAssertFalse(source.contains(".int64Value"), filename)
         }
     }
+
+    func testPhotoPreprocessorNormalizesOrientationStripsMetadataAndBoundsJPEG() throws {
+        let input = try metadataRichJPEG(width: 2_400, height: 1_200)
+        let originalInput = Data(input)
+        let sourceProperties = try imageProperties(input)
+        XCTAssertNotNil(sourceProperties[kCGImagePropertyExifDictionary])
+        XCTAssertNotNil(sourceProperties[kCGImagePropertyGPSDictionary])
+        XCTAssertNotNil(sourceProperties[kCGImagePropertyTIFFDictionary])
+        XCTAssertNotNil(sourceProperties[kCGImagePropertyIPTCDictionary])
+
+        let photo = try PhotoPreprocessor().sanitize(input)
+
+        XCTAssertEqual(input, originalInput)
+        XCTAssertEqual(photo.mimeType, "image/jpeg")
+        XCTAssertEqual(Array(photo.jpegData.prefix(3)), [0xff, 0xd8, 0xff])
+        XCTAssertLessThan(photo.jpegData.count, 2_000_000)
+        XCTAssertLessThanOrEqual(max(photo.pixelWidth, photo.pixelHeight), 1_600)
+        XCTAssertLessThan(photo.pixelWidth, photo.pixelHeight)
+
+        let outputSource = try XCTUnwrap(CGImageSourceCreateWithData(photo.jpegData as CFData, nil))
+        XCTAssertEqual(CGImageSourceGetType(outputSource) as String?, UTType.jpeg.identifier)
+        let outputProperties = try imageProperties(photo.jpegData)
+        XCTAssertNil(outputProperties[kCGImagePropertyExifDictionary])
+        XCTAssertNil(outputProperties[kCGImagePropertyGPSDictionary])
+        XCTAssertNil(outputProperties[kCGImagePropertyTIFFDictionary])
+        XCTAssertNil(outputProperties[kCGImagePropertyIPTCDictionary])
+        let outputOrientation = outputProperties[kCGImagePropertyOrientation] as? Int
+        XCTAssertTrue(outputOrientation == nil || outputOrientation == 1)
+    }
+
+    func testPhotoPreprocessorStopsAfterBoundedCompressionAttempts() throws {
+        let input = try metadataRichJPEG(width: 2_400, height: 1_200)
+        let encoder = OversizedJPEGEncoder(byteCount: 2_000_000)
+        let preprocessor = PhotoPreprocessor(
+            maximumPayloadBytes: 2_000_000,
+            encoder: encoder
+        )
+
+        XCTAssertEqual(
+            captureError { try preprocessor.sanitize(input) } as? PhotoPreprocessingError,
+            .imageTooComplex
+        )
+        XCTAssertEqual(encoder.attempts.map(\.longestEdge), [
+            1_600, 1_600, 1_600,
+            1_280, 1_280, 1_280,
+            1_024, 1_024, 1_024
+        ])
+        XCTAssertEqual(encoder.attempts.map(\.quality), [
+            0.82, 0.72, 0.62,
+            0.82, 0.72, 0.62,
+            0.82, 0.72, 0.62
+        ])
+    }
+
+    @MainActor
+    func testConsentPersistsVersionTimestampAndRevisionAndCanBeRevoked() throws {
+        let preferences = MemoryAISettingsPreferences()
+        let acceptedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let firstStore = AIConsentStore(preferences: preferences, now: { acceptedAt })
+
+        XCTAssertFalse(firstStore.hasCurrentConsent)
+        firstStore.accept()
+
+        XCTAssertEqual(firstStore.state?.version, 1)
+        XCTAssertEqual(firstStore.state?.acceptedAt, acceptedAt)
+        XCTAssertEqual(
+            firstStore.state?.disclosureRevision,
+            AIConsentState.currentDisclosureRevision
+        )
+
+        let relaunchedStore = AIConsentStore(preferences: preferences)
+        XCTAssertTrue(relaunchedStore.hasCurrentConsent)
+        XCTAssertEqual(relaunchedStore.state, firstStore.state)
+
+        relaunchedStore.revoke()
+        XCTAssertFalse(relaunchedStore.hasCurrentConsent)
+        XCTAssertNil(AIConsentStore(preferences: preferences).state)
+    }
+
+    func testConsentDisclosureNamesTheCompleteNarrowRequestAllowlist() {
+        XCTAssertEqual(AIConsentDisclosure.statements, [
+            "Your food photo and optional note are sent through your Vercel endpoint to OpenAI.",
+            "The narrow request also includes your locale and language, time zone, local meal time, and a random request ID.",
+            "No HealthKit records, profile details, diagnoses, habit data, or prior meals are attached.",
+            "This app and its proxy do not retain the photo on a server.",
+            "Under default controls, OpenAI may retain API content in abuse-monitoring logs for up to 30 days, with documented legal or safety exceptions.",
+            "OpenAI does not use API data to train or improve models unless the account explicitly opts in.",
+            "The analysis is an estimate. Review and edit it before confirming a meal."
+        ])
+    }
+
+    func testMealCaptureNoteLimitsUnicodeScalarsAndProducesValidRequestValue() {
+        let overLimit = String(repeating: "a", count: 499) + "😀b"
+
+        let limited = MealCaptureNote.limit(overLimit)
+
+        XCTAssertTrue(limited.didTruncate)
+        XCTAssertEqual(limited.text.unicodeScalars.count, 500)
+        XCTAssertTrue(limited.text.hasSuffix("😀"))
+        XCTAssertNil(MealCaptureNote.requestValue(overLimit))
+        XCTAssertEqual(MealCaptureNote.requestValue("  rice bowl  "), "rice bowl")
+        XCTAssertNil(MealCaptureNote.requestValue("   \n"))
+    }
+
+    @MainActor
+    func testNewerPhotoPreparationWinsAndCancellationClearsImageState() async throws {
+        let preprocessor = DelayedPhotoPreprocessor()
+        let preparation = MealPhotoPreparation(preprocessor: preprocessor)
+        let oldInput = Data([0x01])
+        let newInput = Data([0x02])
+
+        preparation.prepare(oldInput)
+        preparation.prepare(newInput)
+        try await Task.sleep(for: .milliseconds(250))
+
+        XCTAssertEqual(preparation.photo?.jpegData, newInput)
+
+        preparation.prepare(oldInput)
+        preparation.cancelAndClear()
+        try await Task.sleep(for: .milliseconds(250))
+
+        XCTAssertNil(preparation.photo)
+        XCTAssertFalse(preparation.isProcessing)
+    }
+
+    @MainActor
+    func testAISettingsValidateHTTPSAndKeepTokenAtTaskFourCoordinates() throws {
+        let preferences = MemoryAISettingsPreferences()
+        let keychain = RecordingKeychainStore()
+        let settings = AISettingsStore(preferences: preferences, keychain: keychain)
+        let token = UUID().uuidString
+
+        XCTAssertNotNil(settings.endpointValidationMessage("http://example.test/api/meal-estimate"))
+        XCTAssertTrue(settings.saveEndpoint("https://example.test/api/meal-estimate"))
+        XCTAssertEqual(settings.endpoint?.absoluteString, "https://example.test/api/meal-estimate")
+        XCTAssertTrue(settings.replaceToken(token))
+        XCTAssertTrue(settings.hasStoredToken)
+        XCTAssertEqual(keychain.lastService, MealAnalysisConfiguration.service)
+        XCTAssertEqual(keychain.lastAccount, MealAnalysisConfiguration.account)
+        XCTAssertEqual(keychain.storedString, token)
+
+        let relaunchedSettings = AISettingsStore(preferences: preferences, keychain: keychain)
+        XCTAssertEqual(relaunchedSettings.endpoint, settings.endpoint)
+        XCTAssertTrue(relaunchedSettings.hasStoredToken)
+
+        relaunchedSettings.deleteToken()
+        XCTAssertFalse(relaunchedSettings.hasStoredToken)
+        XCTAssertNil(keychain.storedString)
+    }
+
+    func testConnectionProbeUsesAuthenticatedJSONPostWithoutPhotoOrMultipart() async throws {
+        let token = UUID().uuidString
+        let keychain = RecordingKeychainStore(token: token)
+        let capturedRequest = LockedBox<URLRequest?>(nil)
+        MealAnalysisURLProtocol.install { request in
+            capturedRequest.withValue { $0 = request }
+            return MealAnalysisURLProtocol.Stub(
+                response: HTTPURLResponse(
+                    url: try XCTUnwrap(request.url),
+                    statusCode: 415,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "application/json; charset=utf-8"]
+                )!,
+                data: connectionProbeErrorData()
+            )
+        }
+        let configuration = MealAnalysisConfiguration(
+            endpoint: URL(string: "https://example.test/api/meal-estimate")!,
+            keychain: keychain
+        )
+        let tester = URLSessionMealConnectionTester(urlProtocolClass: MealAnalysisURLProtocol.self)
+
+        try await tester.test(configuration: configuration)
+
+        let request = try XCTUnwrap(capturedRequest.value)
+        XCTAssertEqual(request.httpMethod, "POST")
+        let body = try request.bodyData()
+        XCTAssertEqual(body, Data("{}".utf8))
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/json")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(token)")
+        XCTAssertFalse(body.starts(with: [0xff, 0xd8, 0xff]))
+        XCTAssertFalse(
+            request.value(forHTTPHeaderField: "Content-Type")?.contains("multipart/form-data") == true
+        )
+    }
+
+    func testConnectionProbeRejectsUnauthorizedToken() async throws {
+        MealAnalysisURLProtocol.install { request in
+            MealAnalysisURLProtocol.Stub(
+                response: HTTPURLResponse(
+                    url: try XCTUnwrap(request.url),
+                    statusCode: 401,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "application/json"]
+                )!,
+                data: connectionProbeErrorData(code: "AUTH_REQUIRED")
+            )
+        }
+        let tester = URLSessionMealConnectionTester(urlProtocolClass: MealAnalysisURLProtocol.self)
+
+        let error = await captureAsyncError {
+            try await tester.test(configuration: connectionProbeConfiguration())
+        }
+
+        XCTAssertEqual(error as? AISettingsError, .connectionRejected)
+    }
+
+    func testConnectionProbeRejectsMalformedOrMismatched415() async throws {
+        let invalidResponses: [(Data, [String: String])] = [
+            (Data("{".utf8), ["Content-Type": "application/json"]),
+            (connectionProbeErrorData(schemaVersion: 2), ["Content-Type": "application/json"]),
+            (connectionProbeErrorData(code: "INVALID_REQUEST"), ["Content-Type": "application/json"]),
+            (connectionProbeErrorData(), ["Content-Type": "text/plain"])
+        ]
+        let tester = URLSessionMealConnectionTester(urlProtocolClass: MealAnalysisURLProtocol.self)
+
+        for (data, headers) in invalidResponses {
+            MealAnalysisURLProtocol.install { request in
+                MealAnalysisURLProtocol.Stub(
+                    response: HTTPURLResponse(
+                        url: try XCTUnwrap(request.url),
+                        statusCode: 415,
+                        httpVersion: nil,
+                        headerFields: headers
+                    )!,
+                    data: data
+                )
+            }
+
+            let error = await captureAsyncError {
+                try await tester.test(configuration: connectionProbeConfiguration())
+            }
+
+            XCTAssertEqual(error as? AISettingsError, .connectionUnavailable)
+        }
+    }
+
+    func testConnectionProbeRejectsUnexpectedStatusAndCodePair() async throws {
+        MealAnalysisURLProtocol.install { request in
+            MealAnalysisURLProtocol.Stub(
+                response: HTTPURLResponse(
+                    url: try XCTUnwrap(request.url),
+                    statusCode: 500,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "application/json"]
+                )!,
+                data: connectionProbeErrorData()
+            )
+        }
+        let tester = URLSessionMealConnectionTester(urlProtocolClass: MealAnalysisURLProtocol.self)
+
+        let error = await captureAsyncError {
+            try await tester.test(configuration: connectionProbeConfiguration())
+        }
+
+        XCTAssertEqual(error as? AISettingsError, .connectionUnavailable)
+    }
+
+    func testConnectionProbeMapsTransportFailureWithoutRetryingAnalysis() async throws {
+        let requestCount = LockedBox(0)
+        MealAnalysisURLProtocol.install { _ in
+            requestCount.withValue { $0 += 1 }
+            throw URLError(.notConnectedToInternet)
+        }
+        let tester = URLSessionMealConnectionTester(urlProtocolClass: MealAnalysisURLProtocol.self)
+
+        let error = await captureAsyncError {
+            try await tester.test(configuration: connectionProbeConfiguration())
+        }
+
+        XCTAssertEqual(error as? AISettingsError, .connectionUnavailable)
+        XCTAssertEqual(requestCount.value, 1)
+    }
 }
 
 private let requestId = UUID(uuidString: "12345678-1234-4123-8123-123456789abc")!
@@ -693,6 +971,81 @@ private func captureAsyncError<T>(_ operation: () async throws -> T) async -> Er
     } catch {
         return error
     }
+}
+
+private func metadataRichJPEG(width: Int, height: Int) throws -> Data {
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+    let context = try XCTUnwrap(CGContext(
+        data: nil,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: width * 4,
+        space: colorSpace,
+        bitmapInfo: bitmapInfo
+    ))
+    context.setFillColor(CGColor(red: 0.08, green: 0.18, blue: 0.28, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    context.setFillColor(CGColor(red: 0.95, green: 0.54, blue: 0.24, alpha: 1))
+    context.fill(CGRect(x: width / 3, y: height / 4, width: width / 3, height: height / 2))
+    let image = try XCTUnwrap(context.makeImage())
+    let output = NSMutableData()
+    let destination = try XCTUnwrap(CGImageDestinationCreateWithData(
+        output,
+        UTType.jpeg.identifier as CFString,
+        1,
+        nil
+    ))
+    let properties: [CFString: Any] = [
+        kCGImagePropertyOrientation: CGImagePropertyOrientation.right.rawValue,
+        kCGImagePropertyExifDictionary: [
+            kCGImagePropertyExifUserComment: "synthetic-user-comment"
+        ],
+        kCGImagePropertyGPSDictionary: [
+            kCGImagePropertyGPSLatitudeRef: "N",
+            kCGImagePropertyGPSLatitude: 1.3521,
+            kCGImagePropertyGPSLongitudeRef: "E",
+            kCGImagePropertyGPSLongitude: 103.8198
+        ],
+        kCGImagePropertyTIFFDictionary: [
+            kCGImagePropertyTIFFMake: "Synthetic Camera"
+        ],
+        kCGImagePropertyIPTCDictionary: [
+            kCGImagePropertyIPTCKeywords: ["synthetic", "meal"]
+        ],
+        kCGImageDestinationLossyCompressionQuality: 0.9
+    ]
+    CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+    XCTAssertTrue(CGImageDestinationFinalize(destination))
+    return output as Data
+}
+
+private func imageProperties(_ data: Data) throws -> [CFString: Any] {
+    let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+    return try XCTUnwrap(
+        CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+    )
+}
+
+private func connectionProbeConfiguration() -> MealAnalysisConfiguration {
+    MealAnalysisConfiguration(
+        endpoint: URL(string: "https://example.test/api/meal-estimate")!,
+        keychain: RecordingKeychainStore(token: UUID().uuidString)
+    )
+}
+
+private func connectionProbeErrorData(
+    schemaVersion: Int = 1,
+    code: String = "INVALID_CONTENT_TYPE"
+) -> Data {
+    try! JSONSerialization.data(withJSONObject: [
+        "schemaVersion": schemaVersion,
+        "error": [
+            "code": code,
+            "message": "Synthetic connection probe response"
+        ]
+    ], options: [.sortedKeys])
 }
 
 private func testClient(keychain: RecordingKeychainStore) throws -> URLSessionMealAnalysisClient {
@@ -861,6 +1214,11 @@ private final class RecordingKeychainStore: KeychainStoring, @unchecked Sendable
     var readCount: Int { lock.withLock { storedReadCount } }
     var lastService: String? { lock.withLock { storedService } }
     var lastAccount: String? { lock.withLock { storedAccount } }
+    var storedString: String? {
+        lock.withLock {
+            storedData.flatMap { String(data: $0, encoding: .utf8) }
+        }
+    }
 
     func data(service: String, account: String) throws -> Data? {
         lock.withLock {
@@ -885,6 +1243,47 @@ private final class RecordingKeychainStore: KeychainStoring, @unchecked Sendable
             storedService = service
             storedAccount = account
         }
+    }
+}
+
+private final class OversizedJPEGEncoder: JPEGEncoding, @unchecked Sendable {
+    struct Attempt: Equatable {
+        let longestEdge: Int
+        let quality: Double
+    }
+
+    private let lock = NSLock()
+    private let byteCount: Int
+    private var storedAttempts: [Attempt] = []
+
+    init(byteCount: Int) {
+        self.byteCount = byteCount
+    }
+
+    var attempts: [Attempt] { lock.withLock { storedAttempts } }
+
+    func encode(_ image: CGImage, quality: Double) -> Data? {
+        lock.withLock {
+            storedAttempts.append(Attempt(
+                longestEdge: max(image.width, image.height),
+                quality: quality
+            ))
+        }
+        return Data(repeating: 0xff, count: byteCount)
+    }
+}
+
+private struct DelayedPhotoPreprocessor: PhotoPreprocessing {
+    func sanitize(_ data: Data) throws -> SanitizedMealPhoto {
+        if data == Data([0x01]) {
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        return SanitizedMealPhoto(
+            jpegData: data,
+            pixelWidth: 1,
+            pixelHeight: 1,
+            mimeType: "image/jpeg"
+        )
     }
 }
 

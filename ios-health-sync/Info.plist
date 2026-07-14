@@ -22,6 +22,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Take a food photo so you can review an estimated meal entry.</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>Good Day Guild reads sleep, activity, workouts, heart rate, and heart-rate variability for direct local analysis of your personal trends and wellness dashboard on this iPhone. It does not diagnose conditions or provide medical advice.</string>
 	<key>NSHealthUpdateUsageDescription</key>

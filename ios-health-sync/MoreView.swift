@@ -3,6 +3,8 @@ import SwiftUI
 
 struct MoreView: View {
     @ObservedObject var coordinator: AppCoordinator
+    @ObservedObject var aiSettings: AISettingsStore
+    @ObservedObject var consentStore: AIConsentStore
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var sleepTargetMinutes = AppProfile.default.sleepTargetMinutes
@@ -21,6 +23,7 @@ struct MoreView: View {
                     healthBand
                     sleepTargetBand
                     calorieGoalBand
+                    aiMealPhotoBand
                     aboutBand
                     disclaimerBand
                 }
@@ -267,6 +270,35 @@ struct MoreView: View {
         .accessibilityIdentifier("more.about")
     }
 
+    private var aiMealPhotoBand: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("AI meal photos", systemImage: "camera.metering.matrix")
+                .font(.headline)
+                .foregroundStyle(.mint)
+            settingsRow(
+                "Consent",
+                value: consentStore.hasCurrentConsent ? "Granted" : "Not granted"
+            )
+            settingsRow(
+                "Connection setup",
+                value: aiConnectionSummary
+            )
+            NavigationLink {
+                AISettingsView(settings: aiSettings, consent: consentStore)
+            } label: {
+                Label("AI meal photo settings", systemImage: "chevron.right")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("more.aiMealPhotos.open")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color(uiColor: .secondarySystemBackground))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("more.aiMealPhotos")
+    }
+
     private var disclaimerBand: some View {
         Label(
             "For general wellness only. This app does not diagnose medical conditions.",
@@ -315,6 +347,15 @@ struct MoreView: View {
         if failed > 0 { return "\(failed) failed" }
         if pending > 0 { return "\(pending) pending" }
         return coordinator.meals.isEmpty ? "No meals" : "Current"
+    }
+
+    private var aiConnectionSummary: String {
+        switch (aiSettings.endpoint != nil, aiSettings.hasStoredToken) {
+        case (true, true): return "Endpoint and token stored"
+        case (true, false): return "Token needed"
+        case (false, true): return "Endpoint needed"
+        case (false, false): return "Not configured"
+        }
     }
 
     private var calorieGoalValidationMessage: String? {
