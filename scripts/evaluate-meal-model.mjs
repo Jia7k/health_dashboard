@@ -167,8 +167,10 @@ export async function runMealModelEvaluation({
       try {
         const sourcePath = join(resolve(fixturesDirectory), `${fixture.opaqueId}.png`);
         const jpegPath = join(temporaryDirectory, `${fixture.opaqueId}.jpg`);
-        const converted = await convertPngToJpeg({ sourcePath, outputPath: jpegPath });
-        const derived = await normalizeDerivedJpeg(converted, jpegPath, inspectDerivedJpeg);
+        const converted = await convertPngToJpeg({ sourcePath, outputPath: jpegPath, signal });
+        throwIfInterrupted(signal);
+        const derived = await normalizeDerivedJpeg(converted, jpegPath, inspectDerivedJpeg, signal);
+        throwIfInterrupted(signal);
         assertBoundedDerivedJpeg(derived);
         const estimate = await activeAnalyzer({
           image: Buffer.from(derived.bytes),
@@ -176,8 +178,10 @@ export async function runMealModelEvaluation({
           locale: "en-US",
           timeZone: "UTC",
           mealTimestamp: "2021-01-01T00:00:00.000Z",
-          requestId
+          requestId,
+          signal
         });
+        throwIfInterrupted(signal);
         const validation = validateMealEstimate(estimate, requestId);
         record = validation.ok
           ? { opaqueId: fixture.opaqueId, status: "success", estimate: validation.value }
@@ -265,7 +269,7 @@ function containsDisallowedClaim(estimate) {
     estimate.clarification?.impactDescription,
     ...(estimate.clarification?.options ?? [])
   ].filter(Boolean).join(" ");
-  return /\b(?:auto[-\s]?confirm(?:ed|ation)?|automatically\s+confirmed|measure|measured|measuring|measurement|measurements|exact(?:ly)?\s+(?:measured|calories?))\b/i.test(text);
+  return /\b(?:auto[-\s]?confirm(?:ed|s|ation)?|automatic(?:ally)?\s+confirm(?:ed|s|ation)?|measure|measured|measuring|measurement|measurements|exact(?:ly)?\s+(?:measured|calories?))\b/i.test(text);
 }
 
 function normalizeCategory(value) {
@@ -348,36 +352,34 @@ function createProductionAnalyzer(env) {
   return createOpenAIMealAnalyzer({ client: new OpenAI({ apiKey: env.OPENAI_API_KEY }), model: env.OPENAI_MODEL });
 }
 
-export async function convertOfficialPngToJpeg({ sourcePath, outputPath }) {
-  await new Promise((resolvePromise, reject) => {
-    const child = spawn("sips", [
-      "-s", "format", "jpeg",
-      "-s", "formatOptions", "80",
-      "--resampleHeightWidthMax", "1600",
-      sourcePath,
-      "--out", outputPath
-    ], { stdio: "ignore" });
-    child.once("error", reject);
-    child.once("exit", (code) => code === 0 ? resolvePromise() : reject(new Error("PNG-to-JPEG conversion failed.")));
-  });
+export async function convertOfficialPngToJpeg({ sourcePath, outputPath, signal }) {
+  await runSips([
+    "-s", "format", "jpeg",
+    "-s", "formatOptions", "80",
+    "--resampleHeightWidthMax", "1600",
+    sourcePath,
+    "--out", outputPath
+  ], signal, "PNG-to-JPEG conversion failed.");
+  throwIfInterrupted(signal);
   const bytes = await readFile(outputPath);
-  return { bytes, properties: await inspectDerivedJpegWithSips(outputPath) };
+  throwIfInterrupted(signal);
+  return { bytes, properties: await inspectDerivedJpegWithSips(outputPath, signal) };
 }
 
-async function normalizeDerivedJpeg(converted, outputPath, inspectDerivedJpeg) {
+async function normalizeDerivedJpeg(converted, outputPath, inspectDerivedJpeg, signal) {
   if (Buffer.isBuffer(converted)) {
-    return { bytes: converted, properties: await inspectDerivedJpeg(outputPath) };
+    return { bytes: converted, properties: await inspectDerivedJpeg(outputPath, signal) };
   }
   return converted;
 }
 
-async function inspectDerivedJpegWithSips(path) {
+async function inspectDerivedJpegWithSips(path, signal) {
   const output = await runSips([
     "--getProperty", "format",
     "--getProperty", "pixelWidth",
     "--getProperty", "pixelHeight",
     path
-  ]);
+  ], signal, "PNG-to-JPEG inspection failed.");
   return {
     format: readSipsProperty(output, "format")?.toLocaleLowerCase("en-US"),
     width: Number(readSipsProperty(output, "pixelWidth")),
@@ -385,15 +387,28 @@ async function inspectDerivedJpegWithSips(path) {
   };
 }
 
-async function runSips(argumentsList) {
+async function runSips(argumentsList, signal, failureMessage) {
+  throwIfInterrupted(signal);
   return new Promise((resolvePromise, reject) => {
     const child = spawn("sips", argumentsList, { stdio: ["ignore", "pipe", "ignore"] });
     const output = [];
+    let settled = false;
+    const finish = (settle, value) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", abort);
+      settle(value);
+    };
+    const abort = () => {
+      child.kill("SIGTERM");
+      finish(reject, interruptedError());
+    };
     child.stdout.on("data", (chunk) => output.push(chunk));
-    child.once("error", reject);
+    child.once("error", (error) => finish(reject, error));
     child.once("exit", (code) => code === 0
-      ? resolvePromise(Buffer.concat(output).toString("utf8"))
-      : reject(new Error("PNG-to-JPEG inspection failed.")));
+      ? finish(resolvePromise, Buffer.concat(output).toString("utf8"))
+      : finish(reject, new Error(failureMessage)));
+    signal?.addEventListener("abort", abort, { once: true });
   });
 }
 
@@ -411,6 +426,34 @@ export function assertBoundedDerivedJpeg({ bytes, properties } = {}) {
     || properties.height > MAX_JPEG_DIMENSION || properties.width * properties.height > MAX_JPEG_PIXELS) {
     throw new Error("Derived image is not a bounded JPEG.");
   }
+  if (!hasJpegFrameAndScan(bytes)) throw new Error("Derived image is not a bounded JPEG.");
+}
+
+function hasJpegFrameAndScan(bytes) {
+  let position = 2;
+  let hasFrame = false;
+  while (position < bytes.length - 2) {
+    if (bytes[position] !== 0xff) return false;
+    while (bytes[position] === 0xff) position += 1;
+    const marker = bytes[position];
+    position += 1;
+    if (marker === 0xd9 || marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (position + 2 > bytes.length) return false;
+    const length = bytes.readUInt16BE(position);
+    if (length < 2 || position + length > bytes.length) return false;
+    if (isStartOfFrame(marker)) {
+      if (length < 8 || bytes.readUInt16BE(position + 3) === 0 || bytes.readUInt16BE(position + 5) === 0) return false;
+      hasFrame = true;
+    }
+    if (marker === 0xda) return hasFrame && position + length < bytes.length - 1;
+    position += length;
+  }
+  return false;
+}
+
+function isStartOfFrame(marker) {
+  return (marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7)
+    || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf);
 }
 
 function publicFailureCode(error) {
@@ -437,6 +480,16 @@ function byOpaqueId(left, right) {
 
 function increment(map, key) {
   map.set(key, (map.get(key) ?? 0) + 1);
+}
+
+function throwIfInterrupted(signal) {
+  if (signal?.aborted) throw interruptedError();
+}
+
+function interruptedError() {
+  const error = new Error("Evaluation interrupted.");
+  error.name = "AbortError";
+  return error;
 }
 
 export async function runMealModelEvaluationCli({

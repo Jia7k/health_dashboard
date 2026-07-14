@@ -812,6 +812,38 @@ test("OpenAI timeout aborts the active request without retry", async () => {
   assert.equal(fake.calls.length, 1);
 });
 
+test("OpenAI links a caller AbortSignal to the active production request", async () => {
+  const external = new AbortController();
+  let requestSignal;
+  const fake = fakeOpenAIClient((requestBody, requestOptions) => new Promise((resolve, reject) => {
+    requestSignal = requestOptions.signal;
+    requestOptions.signal.addEventListener("abort", () => {
+      const error = new Error("private cancellation detail");
+      error.name = "AbortError";
+      reject(error);
+    }, { once: true });
+  }));
+  const analyze = createOpenAIMealAnalyzer({
+    client: fake.client,
+    model: "test-model",
+    timeoutMs: 10_000,
+    sleep: async () => assert.fail("caller abort must not retry")
+  });
+
+  const pending = captureError(() => analyze({ ...analyzerInput(), signal: external.signal }));
+  await Promise.resolve();
+  external.abort();
+  const error = await Promise.race([
+    pending,
+    new Promise((resolve, reject) => setTimeout(() => reject(new Error("caller abort was not forwarded")), 50))
+  ]);
+
+  assert.equal(error.code, "UPSTREAM_TIMEOUT");
+  assert.equal(fake.calls.length, 1);
+  assert.notEqual(requestSignal, external.signal);
+  assert.equal(requestSignal.aborted, true);
+});
+
 test("OpenAI abort errors map to timeout without retry", async () => {
   const abortError = new Error("private abort detail");
   abortError.name = "AbortError";

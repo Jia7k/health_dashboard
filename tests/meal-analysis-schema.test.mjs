@@ -547,6 +547,47 @@ test("fixture retrieval aborts stalled transfers and removes every partial file"
   assert.deepEqual(await readdir(destination), []);
 });
 
+test("fixture retrieval observes pre-abort and hash-read aborts for matching existing files", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "nutrition5k-existing-abort-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const sourceBytes = Buffer.from("source-png");
+  const manifest = syntheticManifest(1, sourceBytes);
+  const destination = join(directory, "images");
+  const output = join(destination, "n5k-01.png");
+  await mkdir(destination, { recursive: true });
+  await writeFile(output, sourceBytes);
+  let requests = 0;
+  const options = {
+    manifest,
+    destination,
+    acceptLicense: true,
+    allowTemporaryDestination: true,
+    transport: async () => { requests += 1; return responseFrom(sourceBytes); },
+    validateManifest: () => ({ ok: true }),
+    log() {}
+  };
+
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await assert.rejects(fetchNutrition5kFixtures({ ...options, signal: preAborted.signal }), /abort/i);
+  assert.deepEqual(await readFile(output), sourceBytes);
+
+  const duringHash = new AbortController();
+  await assert.rejects(fetchNutrition5kFixtures({
+    ...options,
+    signal: duringHash.signal,
+    hashReadStream: () => new Readable({
+      read() {
+        this.push(sourceBytes);
+        duringHash.abort();
+        this.push(null);
+      }
+    })
+  }), /abort/i);
+  assert.equal(requests, 0);
+  assert.deepEqual(await readFile(output), sourceBytes);
+});
+
 test("CLI signal handling aborts an injected evaluator and removes bounded listeners", async () => {
   for (const event of ["SIGINT", "SIGTERM"]) {
     const processLike = new EventEmitter();
@@ -575,7 +616,10 @@ test("CLI signal handling aborts an injected evaluator and removes bounded liste
 
 test("derived JPEG validation rejects marker-only and invalid structured properties", () => {
   const markerOnly = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
-  assert.throws(() => assertBoundedDerivedJpeg({ bytes: markerOnly }), /derived image/i);
+  assert.throws(() => assertBoundedDerivedJpeg({
+    bytes: markerOnly,
+    properties: { format: "jpeg", width: 1, height: 1 }
+  }), /derived image/i);
   const markerBoundedBytes = Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(30), Buffer.from([0xff, 0xd9])]);
   for (const properties of [
     { format: "png", width: 1, height: 1 },
@@ -613,9 +657,11 @@ test("production PNG-to-JPEG conversion verifies a synthetic image without a fix
 });
 
 test("claim checks include confirmation, measurement variants, and clarification options", () => {
-  const manifest = syntheticManifest(5);
+  const manifest = syntheticManifest(7);
   const variants = [
     "automatically confirmed",
+    "ordinary automatic confirmation",
+    "automatically confirms",
     "measuring",
     "measurement",
     "measurements",
@@ -743,7 +789,7 @@ test("paid evaluation gates before adapters, processes verified fixtures sequent
     fixturesDirectory,
     artifactsDirectory,
     analyzer: async () => { calls += 1; },
-    convertPngToJpeg: async () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+    convertPngToJpeg: async () => syntheticJpegBytes(),
     inspectDerivedJpeg: async () => ({ format: "jpeg", width: 1, height: 1 }),
     log() {},
     validateManifest: () => ({ ok: true })
@@ -767,7 +813,7 @@ test("paid evaluation gates before adapters, processes verified fixtures sequent
       inFlight -= 1;
       return evaluationEstimate(requestId, "PRIVATE-MEAL-NAME");
     },
-    convertPngToJpeg: async () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+    convertPngToJpeg: async () => syntheticJpegBytes(),
     inspectDerivedJpeg: async () => ({ format: "jpeg", width: 1, height: 1 }),
     now: () => new Date("2026-07-14T00:00:00.000Z"),
     log(message) { logs.push(message); },
@@ -780,6 +826,68 @@ test("paid evaluation gates before adapters, processes verified fixtures sequent
   const artifact = await readFile(completed.summaryPath, "utf8");
   assert.equal(/PRIVATE-MEAL-NAME|source-png|unit-test-key/.test(artifact), false);
   assert.equal((await stat(completed.summaryPath)).mode & 0o077, 0);
+});
+
+test("evaluation interruption drops the final in-flight case across conversion, inspection, and analyzer boundaries", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "nutrition5k-evaluation-abort-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const fixturesDirectory = join(directory, "images");
+  const artifactsDirectory = join(directory, "artifacts");
+  const sourceBytes = Buffer.from("source-png");
+  const manifest = syntheticManifest(24, sourceBytes);
+  await mkdir(fixturesDirectory, { recursive: true });
+  await Promise.all(manifest.cases.map((fixture) => writeFile(
+    join(fixturesDirectory, `${fixture.opaqueId}.png`), sourceBytes
+  )));
+
+  for (const boundary of ["conversion", "inspection", "analyzer"]) {
+    const controller = new AbortController();
+    let conversions = 0;
+    let inspections = 0;
+    let analyses = 0;
+    const result = await runMealModelEvaluation({
+      argv: ["--confirm-paid-run"],
+      env: { OPENAI_API_KEY: "unit-test-key", OPENAI_MODEL: `test-${boundary}` },
+      manifest,
+      fixturesDirectory,
+      artifactsDirectory,
+      signal: controller.signal,
+      convertPngToJpeg: async ({ signal }) => {
+        assert.equal(signal, controller.signal);
+        conversions += 1;
+        if (boundary === "conversion" && conversions === 24) controller.abort();
+        return syntheticJpegBytes();
+      },
+      inspectDerivedJpeg: async (_path, signal) => {
+        assert.equal(signal, controller.signal);
+        inspections += 1;
+        if (boundary === "inspection" && inspections === 24) controller.abort();
+        return { format: "jpeg", width: 1, height: 1 };
+      },
+      analyzer: async ({ requestId, signal }) => {
+        assert.equal(signal, controller.signal);
+        analyses += 1;
+        if (boundary === "analyzer" && analyses === 24) controller.abort();
+        return evaluationEstimate(requestId, "Chicken");
+      },
+      now: () => new Date("2026-07-14T00:00:00.000Z"),
+      log() {},
+      validateManifest: () => ({ ok: true })
+    });
+
+    assert.equal(result.exitCode, 130);
+    assert.deepEqual(result.promotion, { passed: false, failedThresholds: ["interrupted"] });
+    assert.equal(conversions, 24);
+    assert.equal(inspections, boundary === "conversion" ? 23 : 24);
+    assert.equal(analyses, boundary === "conversion" || boundary === "inspection" ? 23 : 24);
+    const summary = JSON.parse(await readFile(result.summaryPath, "utf8"));
+    assert.equal(summary.completed, false);
+    assert.equal(summary.promotion.passed, false);
+    assert.equal(summary.counts.successes, 23);
+    const cases = JSON.parse(await readFile(join(result.outputDirectory, "cases.json"), "utf8"));
+    assert.equal(cases.cases.filter((entry) => entry.status === "success").length, 23);
+    await assert.rejects(stat(join(result.outputDirectory, "promotion-passed.json")));
+  }
 });
 
 function applyParityMutation(value, mutation) {
@@ -900,6 +1008,16 @@ function evaluationEstimate(requestId, mealName, nutrition = {}, overrides = {})
     warnings: overrides.warnings ?? []
   };
   return estimate;
+}
+
+function syntheticJpegBytes() {
+  return Buffer.from([
+    0xff, 0xd8,
+    0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+    0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x01, 0x00, 0x01, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00,
+    0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0x00,
+    0xff, 0xd9
+  ]);
 }
 
 function responseFrom(bytes, status = 200, headers = {}) {

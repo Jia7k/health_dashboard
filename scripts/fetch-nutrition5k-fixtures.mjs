@@ -140,21 +140,27 @@ export async function fetchNutrition5kFixtures({
   log = console.log,
   validateManifest = (value) => validateNutrition5kManifest(value),
   allowTemporaryDestination = false,
-  signal
+  signal,
+  hashReadStream = createReadStream
 }) {
   if (acceptLicense !== true) throw new Error("Fixture retrieval requires the literal --accept-license flag.");
   const validation = validateManifest(manifest);
   if (!validation?.ok) throw new Error("Nutrition5k manifest is invalid.");
   if (typeof transport !== "function") throw new TypeError("Fixture transport must be a function.");
+  if (typeof hashReadStream !== "function") throw new TypeError("Fixture hash stream must be a function.");
+  throwIfAborted(signal);
 
   const destinationPath = resolve(destination);
   assertIgnoredFixtureDestination(destinationPath, allowTemporaryDestination);
+  throwIfAborted(signal);
   await mkdir(destinationPath, { recursive: true });
   let downloaded = 0;
   let verifiedExisting = 0;
   for (const fixture of manifest.cases) {
+    throwIfAborted(signal);
     const output = join(destinationPath, `${fixture.opaqueId}.png`);
-    if (await hasExpectedHash(output, fixture.source.pngSha256)) {
+    if (await hasExpectedHash(output, fixture.source.pngSha256, signal, hashReadStream)) {
+      throwIfAborted(signal);
       verifiedExisting += 1;
       continue;
     }
@@ -331,15 +337,22 @@ function toNodeReadable(body) {
   return typeof body?.pipe === "function" ? body : Readable.fromWeb(body);
 }
 
-async function hasExpectedHash(path, expected) {
+async function hasExpectedHash(path, expected, signal, hashReadStream) {
+  throwIfAborted(signal);
   try {
     const metadata = await stat(path);
     if (!metadata.isFile()) return false;
   } catch {
     return false;
   }
+  throwIfAborted(signal);
   const digest = createHash("sha256");
-  for await (const chunk of createReadStream(path)) digest.update(chunk);
+  for await (const chunk of hashReadStream(path)) {
+    throwIfAborted(signal);
+    digest.update(chunk);
+    throwIfAborted(signal);
+  }
+  throwIfAborted(signal);
   return digest.digest("hex") === expected;
 }
 

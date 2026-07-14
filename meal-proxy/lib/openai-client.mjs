@@ -49,9 +49,15 @@ export function createOpenAIMealAnalyzer({
 }) {
   return async function analyzeMeal(input) {
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    if (input.signal?.aborted) abort();
+    input.signal?.addEventListener("abort", abort, { once: true });
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
+      if (controller.signal.aborted) {
+        throw publicError("UPSTREAM_TIMEOUT", "The meal analysis timed out.");
+      }
       const response = await createResponseWithRetry({
         client,
         requestBody: buildRequestBody(input, model),
@@ -72,6 +78,7 @@ export function createOpenAIMealAnalyzer({
       return validation.value;
     } finally {
       clearTimeout(timeout);
+      input.signal?.removeEventListener("abort", abort);
     }
   };
 }
