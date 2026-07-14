@@ -882,7 +882,7 @@ test("OpenAI retry delay shares the overall timeout", async () => {
   assert.equal(fake.calls.length, 1);
 });
 
-test("OpenAI production analyzer is available only with environment configuration", async () => {
+test("OpenAI production analyzer fails closed without both explicit trimmed credentials", async () => {
   let unavailableClientConstructions = 0;
   const unavailableHandler = createMealEstimateApiHandler({
     env: { APP_ACCESS_TOKEN: ACCESS_TOKEN },
@@ -899,12 +899,34 @@ test("OpenAI production analyzer is available only with environment configuratio
   assert.equal(JSON.parse(unavailableResponse.body).error.code, "UPSTREAM_UNAVAILABLE");
   assert.equal(unavailableClientConstructions, 0);
 
+  for (const env of [
+    { APP_ACCESS_TOKEN: ACCESS_TOKEN, OPENAI_API_KEY: "unit-test-configuration" },
+    { APP_ACCESS_TOKEN: ACCESS_TOKEN, OPENAI_API_KEY: "unit-test-configuration", OPENAI_MODEL: "   " },
+    { APP_ACCESS_TOKEN: ACCESS_TOKEN, OPENAI_MODEL: "environment-meal-model" }
+  ]) {
+    const handler = createMealEstimateApiHandler({
+      env,
+      createClient: () => {
+        unavailableClientConstructions += 1;
+        throw new Error("unconfigured API must not construct OpenAI");
+      },
+      logger: { info() {} },
+      now: () => 1_000
+    });
+    const result = response();
+    await handler(request(), result);
+    assert.equal(result.statusCode, 503);
+    assert.equal(JSON.parse(result.body).error.code, "UPSTREAM_UNAVAILABLE");
+  }
+  assert.equal(unavailableClientConstructions, 0);
+
   const configuredFake = fakeOpenAIClient(modelResponse());
   const clientOptions = [];
   const configuredHandler = createMealEstimateApiHandler({
     env: {
       APP_ACCESS_TOKEN: ACCESS_TOKEN,
-      OPENAI_API_KEY: "unit-test-configuration"
+      OPENAI_API_KEY: " unit-test-configuration ",
+      OPENAI_MODEL: " environment-meal-model "
     },
     createClient: (options) => {
       clientOptions.push(options);
@@ -918,7 +940,7 @@ test("OpenAI production analyzer is available only with environment configuratio
 
   assert.equal(configuredResponse.statusCode, 200);
   assert.equal(configuredFake.calls.length, 1);
-  assert.equal(configuredFake.calls[0].requestBody.model, "gpt-5.6-terra");
+  assert.equal(configuredFake.calls[0].requestBody.model, "environment-meal-model");
   assert.deepEqual(clientOptions, [{
     apiKey: "unit-test-configuration",
     maxRetries: 0,
@@ -930,7 +952,7 @@ test("OpenAI production analyzer is available only with environment configuratio
     env: {
       APP_ACCESS_TOKEN: ACCESS_TOKEN,
       OPENAI_API_KEY: "unit-test-configuration",
-      OPENAI_MODEL: "environment-meal-model"
+      OPENAI_MODEL: "verbatim-explicit-model"
     },
     client: customModelFake.client,
     logger: { info() {} },
@@ -941,5 +963,5 @@ test("OpenAI production analyzer is available only with environment configuratio
 
   assert.equal(customModelResponse.statusCode, 200);
   assert.equal(customModelFake.calls.length, 1);
-  assert.equal(customModelFake.calls[0].requestBody.model, "environment-meal-model");
+  assert.equal(customModelFake.calls[0].requestBody.model, "verbatim-explicit-model");
 });

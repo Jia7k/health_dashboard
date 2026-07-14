@@ -1,9 +1,6 @@
 import OpenAI from "openai";
 import { createMealEstimateHandler } from "../lib/handler.mjs";
-import {
-  createOpenAIMealAnalyzer,
-  DEFAULT_OPENAI_MODEL
-} from "../lib/openai-client.mjs";
+import { createOpenAIMealAnalyzer } from "../lib/openai-client.mjs";
 
 async function unavailableAnalyzer() {
   const error = new Error("Production analyzer is not installed.");
@@ -19,8 +16,9 @@ export function createMealEstimateApiHandler({
   now = Date.now
 } = {}) {
   const apiKey = configuredValue(env.OPENAI_API_KEY);
-  const model = configuredValue(env.OPENAI_MODEL) ?? DEFAULT_OPENAI_MODEL;
-  const analyze = apiKey === undefined
+  const model = configuredValue(env.OPENAI_MODEL);
+  const configured = apiKey !== undefined && model !== undefined;
+  const analyze = !configured
     ? unavailableAnalyzer
     : createOpenAIMealAnalyzer({
       client: client ?? createClient({
@@ -36,7 +34,7 @@ export function createMealEstimateApiHandler({
     analyze,
     logger,
     now,
-    modelIdentifier: apiKey === undefined ? "unavailable" : model
+    modelIdentifier: configured ? model : "unavailable"
   });
 }
 

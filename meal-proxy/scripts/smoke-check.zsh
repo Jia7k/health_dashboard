@@ -74,6 +74,8 @@ request_status() {
     print -r -- "dump-header = \"$headers\""
     print -r -- "output = \"$body\""
     print 'write-out = "%{http_code}"'
+    print 'connect-timeout = "5"'
+    print 'max-time = "15"'
     if [[ $auth == valid ]]; then
       print -r -- "header = \"Authorization: Bearer $quoted_bearer\""
     elif [[ $auth == wrong ]]; then
@@ -83,7 +85,7 @@ request_status() {
       print 'header = "Content-Type: application/json"'
       print 'data = "{}"'
     fi
-  } | command curl --config - 2>/dev/null
+  } | command curl -q --config - 2>/dev/null
 }
 
 assert_headers() {
@@ -105,22 +107,22 @@ run_case() {
   local expected_body="$6"
   local headers="$tmpdir/${label}.headers"
   local body="$tmpdir/${label}.body"
+  local expected="$tmpdir/${label}.expected"
   local http_status
 
   http_status="$(request_status "$method" "$auth" "$content_type" "$headers" "$body")" || fail "$label"
   [[ $http_status == "$expected_status" ]] || fail "$label"
-  [[ "$(< "$body")" == "$expected_body" ]] || fail "$label"
+  print -rn -- "$expected_body" > "$expected"
+  chmod 600 "$expected"
+  cmp -s "$body" "$expected" || fail "$label"
   assert_headers "$headers" || fail "$label"
   print -r -- "PASS $label"
 }
 
 run_case "unsupported-method" GET none none 405 "$expected_405"
 run_case "missing-bearer" POST none none 401 "$expected_401"
-missing_body="$(< "$tmpdir/missing-bearer.body")"
 run_case "wrong-bearer" POST wrong none 401 "$expected_401"
-wrong_body="$(< "$tmpdir/wrong-bearer.body")"
-[[ $missing_body == "$wrong_body" ]] || fail "indistinguishable-bearer"
+cmp -s "$tmpdir/missing-bearer.body" "$tmpdir/wrong-bearer.body" || fail "indistinguishable-bearer"
 run_case "json-with-valid-bearer" POST valid json 415 "$expected_415"
-unset missing_body wrong_body
 
 print -r -- "PASS deployed-smoke-check"
