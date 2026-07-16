@@ -4,6 +4,7 @@ data/
 ios-health-sync/.build/
 ios-health-sync/.swiftpm/
 .superpowers/brainstorm/
+.superpowers/sdd/
 .worktrees/
 **/xcuserdata/
 .env*
