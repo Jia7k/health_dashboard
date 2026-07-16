@@ -1345,6 +1345,30 @@ final class MealAnalysisTests: XCTestCase {
     }
 
     @MainActor
+    func testFailedPhotoReplacementKeepsPreviouslyPreparedPhoto() async throws {
+        let preprocessor = SequencedPhotoPreprocessor(results: [
+            .success(SanitizedMealPhoto(
+                jpegData: Data([0x01]),
+                pixelWidth: 1,
+                pixelHeight: 1,
+                mimeType: "image/jpeg"
+            )),
+            .failure(PhotoPreprocessingError.invalidImage)
+        ])
+        let preparation = MealPhotoPreparation(preprocessor: preprocessor)
+        preparation.prepare(Data([0x01]))
+        try await waitUntil { preparation.photo?.jpegData == Data([0x01]) }
+
+        preparation.prepare(
+            Data([0x02]),
+            preservesCurrentPhoto: true
+        )
+        try await waitUntil { !preparation.isProcessing }
+
+        XCTAssertEqual(preparation.photo?.jpegData, Data([0x01]))
+    }
+
+    @MainActor
     func testAISettingsValidateHTTPSAndKeepTokenAtTaskFourCoordinates() throws {
         let preferences = MemoryAISettingsPreferences()
         let keychain = RecordingKeychainStore()
@@ -3253,6 +3277,24 @@ private final class CancellationTrackingPhotoPreprocessor: PhotoPreprocessing, @
             pixelHeight: 1,
             mimeType: "image/jpeg"
         )
+    }
+}
+
+private final class SequencedPhotoPreprocessor: PhotoPreprocessing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var results: [Result<SanitizedMealPhoto, Error>]
+
+    init(results: [Result<SanitizedMealPhoto, Error>]) {
+        self.results = results
+    }
+
+    func sanitize(_ input: MealPhotoInput) throws -> SanitizedMealPhoto {
+        try lock.withLock {
+            guard !results.isEmpty else {
+                throw PhotoPreprocessingError.invalidImage
+            }
+            return try results.removeFirst().get()
+        }
     }
 }
 

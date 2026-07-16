@@ -63,7 +63,57 @@ final class MealCaptureSmokeTests: XCTestCase {
         manualEntry.scrollToVisible(in: app)
         XCTAssertTrue(manualEntry.exists)
         manualEntry.tap()
+        XCTAssertTrue(app.buttons["Discard Photo"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Keep Editing"].exists)
+        tapDiscardPreparedPhoto(in: app)
         XCTAssertTrue(app.navigationBars["Manual Entry"].waitForExistence(timeout: 3))
+    }
+
+    func testPreparedPhotoCollapsesSourcesAndRequiresExplicitDiscard() {
+        let app = launchFixture(resetAIState: true)
+        openFixturePhoto(in: app)
+        XCTAssertTrue(app.navigationBars["AI photo consent"].waitForExistence(timeout: 5))
+        app.buttons["Not now"].tap()
+
+        XCTAssertFalse(app.otherElements["mealCapture.sources"].exists)
+        XCTAssertTrue(app.buttons["mealCapture.replacePhoto"].exists)
+        app.navigationBars["Meal Photo"].buttons["Close"].tap()
+
+        XCTAssertTrue(app.buttons["Discard Photo"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Keep Editing"].exists)
+        app.buttons["Keep Editing"].tap()
+        XCTAssertTrue(app.otherElements["mealCapture.photo"].exists)
+
+        app.navigationBars["Meal Photo"].buttons["Close"].tap()
+        tapDiscardPreparedPhoto(in: app)
+        XCTAssertFalse(app.navigationBars["Meal Photo"].waitForExistence(timeout: 2))
+        app.tabBars.buttons["Today"].tap()
+        XCTAssertEqual(app.staticTexts["fuel.calories"].label, "0 kcal")
+    }
+
+    func testReplacingPreparedPhotoReturnsToExplicitSourceChoice() {
+        let app = launchFixture(resetAIState: true)
+        openFixturePhoto(in: app)
+        XCTAssertTrue(app.navigationBars["AI photo consent"].waitForExistence(timeout: 5))
+        app.buttons["Not now"].tap()
+        app.buttons["mealCapture.replacePhoto"].tap()
+
+        XCTAssertTrue(app.buttons["Take New Photo"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Choose Different Photo"].exists)
+        XCTAssertTrue(app.buttons["Cancel"].exists)
+    }
+
+    func testReplacementCameraCancellationKeepsPreparedPhoto() {
+        let app = launchFixture(resetAIState: true)
+        openFixturePhoto(in: app)
+        XCTAssertTrue(app.navigationBars["AI photo consent"].waitForExistence(timeout: 5))
+        app.buttons["Not now"].tap()
+        app.buttons["mealCapture.replacePhoto"].tap()
+        app.buttons["Take New Photo"].tap()
+        app.buttons["mealCamera.close"].tap()
+
+        XCTAssertTrue(app.otherElements["mealCapture.photo"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["mealCapture.replacePhoto"].exists)
     }
 
     func testFixtureConsentIsProcessLocalAndRevocationPreservesConfirmedMeal() {
@@ -72,12 +122,12 @@ final class MealCaptureSmokeTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["AI photo consent"].waitForExistence(timeout: 5))
         app.buttons["Allow AI analysis"].tap()
         XCTAssertTrue(app.staticTexts["Photo ready for analysis"].waitForExistence(timeout: 3))
-        app.buttons["Close"].tap()
+        discardPreparedPhotoAndClose(in: app)
 
         openFixturePhoto(in: app)
         XCTAssertTrue(app.staticTexts["Photo ready for analysis"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.navigationBars["AI photo consent"].exists)
-        app.buttons["Close"].tap()
+        discardPreparedPhotoAndClose(in: app)
 
         app.terminate()
         app.launchArguments = fixtureArguments(resetAIState: false, includeMeal: true)
@@ -86,7 +136,7 @@ final class MealCaptureSmokeTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["AI photo consent"].waitForExistence(timeout: 5))
         app.buttons["Allow AI analysis"].tap()
         XCTAssertTrue(app.staticTexts["Photo ready for analysis"].waitForExistence(timeout: 3))
-        app.buttons["Close"].tap()
+        discardPreparedPhotoAndClose(in: app)
 
         openAISettings(in: app)
         XCTAssertTrue(app.staticTexts["AI consent granted"].waitForExistence(timeout: 3))
@@ -107,7 +157,7 @@ final class MealCaptureSmokeTests: XCTestCase {
         let app = launchFixture(resetAIState: true)
         openFixturePhoto(in: app)
         app.buttons["Allow AI analysis"].tap()
-        app.buttons["Close"].tap()
+        discardPreparedPhotoAndClose(in: app)
         openAISettings(in: app)
 
         let endpoint = "https://example.test/api/meal-estimate"
@@ -153,7 +203,7 @@ final class MealCaptureSmokeTests: XCTestCase {
                 openFixturePhoto(in: app)
                 XCTAssertTrue(app.navigationBars["AI photo consent"].waitForExistence(timeout: 5))
                 app.buttons["Allow AI analysis"].tap()
-                app.buttons["Close"].tap()
+                discardPreparedPhotoAndClose(in: app)
             }
             openAISettings(in: app)
 
@@ -349,9 +399,7 @@ final class MealCaptureSmokeTests: XCTestCase {
         let note = app.textViews["mealCapture.note.input"]
         XCTAssertEqual(note.value as? String, "Less rice")
         XCTAssertFalse(note.isEnabled)
-        XCTAssertFalse(app.buttons["Take Photo"].isEnabled)
-        XCTAssertFalse(app.buttons["Choose Photo"].isEnabled)
-        XCTAssertFalse(app.buttons["Use test photo"].isEnabled)
+        XCTAssertFalse(app.otherElements["mealCapture.sources"].exists)
         XCTAssertTrue(app.buttons["mealCapture.retry"].exists)
     }
 
@@ -585,6 +633,19 @@ final class MealCaptureSmokeTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["AI Meal Photos"].waitForExistence(timeout: 3))
     }
 
+    private func discardPreparedPhotoAndClose(in app: XCUIApplication) {
+        app.navigationBars["Meal Photo"].buttons["Close"].tap()
+        tapDiscardPreparedPhoto(in: app)
+        XCTAssertFalse(app.navigationBars["Meal Photo"].waitForExistence(timeout: 2))
+    }
+
+    private func tapDiscardPreparedPhoto(in app: XCUIApplication) {
+        let discard = app.buttons["mealCapture.discardPreparedPhoto"].firstMatch
+        XCTAssertTrue(discard.waitForExistence(timeout: 3))
+        XCTAssertTrue(discard.isHittable)
+        discard.tap()
+    }
+
     private func openFixtureReview(in app: XCUIApplication) {
         openFixturePhoto(in: app)
         XCTAssertTrue(app.navigationBars["AI photo consent"].waitForExistence(timeout: 5))
@@ -639,7 +700,7 @@ final class MealCaptureSmokeTests: XCTestCase {
             to: URL(fileURLWithPath: "/private/tmp/task5-capture-\(suffix).png")
         )
 
-        app.buttons["Close"].tap()
+        discardPreparedPhotoAndClose(in: app)
         openAISettings(in: app)
         try app.screenshot().pngRepresentation.write(
             to: URL(fileURLWithPath: "/private/tmp/task5-settings-\(suffix).png")

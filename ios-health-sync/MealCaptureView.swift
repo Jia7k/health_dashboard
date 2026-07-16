@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreTransferable
 import ImageIO
 import PhotosUI
@@ -61,6 +62,7 @@ final class MealPhotoPreparation: ObservableObject {
     private struct Request {
         let input: MealPhotoInput
         let generation: UInt64
+        let preservesCurrentPhoto: Bool
         let callbacks: Callbacks
     }
 
@@ -75,11 +77,13 @@ final class MealPhotoPreparation: ObservableObject {
 
     func prepare(
         _ originalData: Data,
+        preservesCurrentPhoto: Bool = false,
         onPrepared: @escaping () -> Void = {},
         onFailure: @escaping (Error) -> Void = { _ in }
     ) {
         prepare(
             .encodedData(originalData),
+            preservesCurrentPhoto: preservesCurrentPhoto,
             onPrepared: onPrepared,
             onFailure: onFailure
         )
@@ -87,6 +91,7 @@ final class MealPhotoPreparation: ObservableObject {
 
     func prepare(
         _ input: MealPhotoInput,
+        preservesCurrentPhoto: Bool = false,
         onPrepared: @escaping () -> Void = {},
         onFailure: @escaping (Error) -> Void = { _ in }
     ) {
@@ -96,9 +101,12 @@ final class MealPhotoPreparation: ObservableObject {
         pendingRequest = Request(
             input: input,
             generation: generation,
+            preservesCurrentPhoto: preservesCurrentPhoto,
             callbacks: Callbacks(onPrepared: onPrepared, onFailure: onFailure)
         )
-        photo = nil
+        if !preservesCurrentPhoto {
+            photo = nil
+        }
         isProcessing = true
         startPendingRequestIfPossible()
     }
@@ -646,6 +654,10 @@ struct MealCaptureView: View {
     @State private var sourceGeneration: UInt64 = 0
     @State private var loadingTask: Task<Void, Never>?
     @State private var showsDraftCloseOptions = false
+    @State private var showsPreparedPhotoCloseOptions = false
+    @State private var showsReplacePhotoOptions = false
+    @State private var showsCameraAccessRecovery = false
+    @State private var showsCameraUnavailable = false
     @State private var draftExitDestination: MealDraftExitDestination?
 
     init(
@@ -676,7 +688,9 @@ struct MealCaptureView: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: 1) {
-                    sourceBand
+                    if workflow.draft == nil, preparation.photo == nil, !preparation.isProcessing {
+                        sourceBand
+                    }
                     photoBand
                     noteBand
                     actionBand
@@ -736,6 +750,24 @@ struct MealCaptureView: View {
         } message: {
             Text(errorMessage ?? "Choose another photo.")
         }
+        .alert("Camera access needed", isPresented: $showsCameraAccessRecovery) {
+            Button("Open Settings") {
+                guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                UIApplication.shared.open(url)
+            }
+            Button("Choose Photo") { showsPhotoPicker = true }
+            Button("Manual Entry") { useManualEntry() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Allow camera access in Settings, choose a photo, or log the meal manually.")
+        }
+        .alert("Camera unavailable", isPresented: $showsCameraUnavailable) {
+            Button("Choose Photo") { showsPhotoPicker = true }
+            Button("Manual Entry") { useManualEntry() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Use a photo from your library or log the meal manually.")
+        }
         .confirmationDialog(
             "Close meal draft?",
             isPresented: $showsDraftCloseOptions,
@@ -767,6 +799,39 @@ struct MealCaptureView: View {
         } message: {
             Text("The sanitized photo exists only in this pending draft until you confirm or discard it.")
         }
+        .confirmationDialog(
+            "Replace prepared photo?",
+            isPresented: $showsReplacePhotoOptions,
+            titleVisibility: .visible
+        ) {
+            Button("Take New Photo") {
+                open(.camera)
+            }
+            Button("Choose Different Photo") {
+                open(.library)
+            }
+            Button("Cancel") {}
+        } message: {
+            Text("The current sanitized photo will be removed. Your optional note stays in place.")
+        }
+        .confirmationDialog(
+            "Discard prepared photo?",
+            isPresented: $showsPreparedPhotoCloseOptions,
+            titleVisibility: .visible
+        ) {
+            Button(role: .destructive) {
+                preparation.cancelAndClear()
+                completeDraftExit()
+            } label: {
+                Text("Discard Photo")
+            }
+            .accessibilityIdentifier("mealCapture.discardPreparedPhoto")
+            Button("Keep Editing") {
+                cancelDraftExit()
+            }
+        } message: {
+            Text("The sanitized photo has not been analyzed or logged.")
+        }
         .onAppear {
             synchronizePersistedDraftFields()
             guard !didOpenInitialSource else { return }
@@ -778,13 +843,24 @@ struct MealCaptureView: View {
             load(item)
         }
         .onChange(of: workflow.draft?.state) { _, state in
-            if state == .needsReview, draftExitDestination == nil { onNeedsReview() }
+            guard let state else { return }
+            switch state {
+            case .uploading:
+                announce("Analyzing")
+            case .failed:
+                announce(publicErrorTitle(workflow.draft?.lastPublicErrorCode))
+            case .needsReview:
+                announce("Meal estimate ready for review")
+                if draftExitDestination == nil { onNeedsReview() }
+            case .captured:
+                break
+            }
         }
         .onChange(of: workflow.draft?.id) { _, _ in
             synchronizePersistedDraftFields()
         }
         .onDisappear(perform: releaseImageState)
-        .interactiveDismissDisabled(workflow.draft != nil)
+        .interactiveDismissDisabled(workflow.draft != nil || preparation.photo != nil)
     }
 
     private var sourceBand: some View {
@@ -866,6 +942,17 @@ struct MealCaptureView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.mint)
                 .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    showsReplacePhotoOptions = true
+                } label: {
+                    Label(
+                        "Replace Photo",
+                        systemImage: "arrow.triangle.2.circlepath.camera"
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("mealCapture.replacePhoto")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
@@ -980,11 +1067,7 @@ struct MealCaptureView: View {
     private func open(_ source: MealPhotoSourceChoice) {
         switch source {
         case .camera:
-            guard fixtureJPEG != nil || UIImagePickerController.isSourceTypeAvailable(.camera) else {
-                errorMessage = "Camera is unavailable. Choose a photo or use Manual Entry."
-                return
-            }
-            showsCamera = true
+            openCamera()
         case .library:
             showsPhotoPicker = true
         case .fixture:
@@ -995,6 +1078,25 @@ struct MealCaptureView: View {
             startPreparation(.encodedData(fixtureJPEG))
         case .pending:
             break
+        }
+    }
+
+    private func openCamera() {
+        if fixtureJPEG != nil {
+            showsCamera = true
+            return
+        }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .denied, .restricted:
+            showsCameraAccessRecovery = true
+        case .authorized, .notDetermined:
+            guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+                showsCameraUnavailable = true
+                return
+            }
+            showsCamera = true
+        @unknown default:
+            showsCameraUnavailable = true
         }
     }
 
@@ -1018,7 +1120,6 @@ struct MealCaptureView: View {
         sourceGeneration &+= 1
         let activeGeneration = sourceGeneration
         loadingTask?.cancel()
-        preparation.cancelAndClear()
         loadingTask = Task {
             defer { selectedPhotoItem = nil }
             do {
@@ -1030,7 +1131,8 @@ struct MealCaptureView: View {
                 guard !Task.isCancelled, sourceGeneration == activeGeneration else { return }
                 preparation.prepare(
                     .temporaryFile(transfer.file),
-                    onPrepared: presentConsentIfNeeded,
+                    preservesCurrentPhoto: preparation.photo != nil,
+                    onPrepared: photoPrepared,
                     onFailure: showPreparationError
                 )
             } catch {
@@ -1047,9 +1149,15 @@ struct MealCaptureView: View {
         errorMessage = nil
         preparation.prepare(
             input,
-            onPrepared: presentConsentIfNeeded,
+            preservesCurrentPhoto: preparation.photo != nil,
+            onPrepared: photoPrepared,
             onFailure: showPreparationError
         )
+    }
+
+    private func photoPrepared() {
+        announce("Photo ready for analysis")
+        presentConsentIfNeeded()
     }
 
     private func presentConsentIfNeeded() {
@@ -1081,12 +1189,17 @@ struct MealCaptureView: View {
     }
 
     private func requestDraftExit(_ destination: MealDraftExitDestination) {
-        guard workflow.draft != nil else {
-            completeDraftExit(destination)
+        if workflow.draft != nil {
+            draftExitDestination = destination
+            showsDraftCloseOptions = true
             return
         }
-        draftExitDestination = destination
-        showsDraftCloseOptions = true
+        if preparation.photo != nil {
+            draftExitDestination = destination
+            showsPreparedPhotoCloseOptions = true
+            return
+        }
+        completeDraftExit(destination)
     }
 
     private func completeDraftExit(_ destination: MealDraftExitDestination? = nil) {
@@ -1106,6 +1219,10 @@ struct MealCaptureView: View {
         if workflow.draft?.state == .needsReview {
             DispatchQueue.main.async { onNeedsReview() }
         }
+    }
+
+    private func announce(_ message: String) {
+        UIAccessibility.post(notification: .announcement, argument: message)
     }
 
     @ViewBuilder
