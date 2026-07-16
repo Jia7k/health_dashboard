@@ -246,12 +246,11 @@ final class MealCaptureSmokeTests: XCTestCase {
 
         XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 5))
         for label in [
-            "Estimated total",
-            "500 kcal",
-            "400-600 kcal estimated range",
+            "Nutrition estimate",
+            "500 kcal estimated",
+            "400–600 kcal estimated range",
             "Estimated Medium confidence",
             "Portion is visible",
-            "Chicken rice",
             "one plate",
             "350 kcal estimated; 300-400 range",
             "Protein 20 g",
@@ -264,8 +263,11 @@ final class MealCaptureSmokeTests: XCTestCase {
             value.scrollToVisible(in: app)
             XCTAssertTrue(value.exists, label)
         }
-        XCTAssertTrue(app.textFields["mealReview.mealName"].exists)
-        XCTAssertTrue(app.datePickers["mealReview.timestamp"].exists)
+        XCTAssertEqual(app.staticTexts["mealReview.summary.name"].label, "Chicken rice")
+        XCTAssertTrue(
+            app.otherElements["mealReview.item.0.row"].staticTexts["Chicken rice"].exists
+        )
+        XCTAssertTrue(app.staticTexts["mealReview.summary.timestamp"].exists)
         XCTAssertFalse(app.descendants(matching: .any).matching(
             NSPredicate(format: "label CONTAINS[c] 'Measured'")
         ).firstMatch.exists)
@@ -277,9 +279,9 @@ final class MealCaptureSmokeTests: XCTestCase {
         replaceText(in: app.textFields["mealItem.caloriesBest"], with: "400", app: app)
         app.buttons["Save Item"].tap()
 
-        let recalculatedTotal = app.staticTexts["550 kcal"]
+        let recalculatedTotal = app.staticTexts["mealReview.summary.calories"]
         recalculatedTotal.scrollBackToVisible(in: app)
-        XCTAssertTrue(recalculatedTotal.exists)
+        XCTAssertEqual(recalculatedTotal.label, "550 kcal estimated")
         for label in [
             "Cucumber",
             "small side",
@@ -295,11 +297,11 @@ final class MealCaptureSmokeTests: XCTestCase {
             value.scrollToVisible(in: app)
             XCTAssertTrue(value.exists, label)
         }
-        let clarification = app.buttons["Half plate"]
+        let clarification = app.buttons["mealReview.clarification.option.0"]
         clarification.scrollToVisible(in: app)
         clarification.tap()
         XCTAssertTrue(app.staticTexts["Selected: Half plate"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["550 kcal"].exists)
+        XCTAssertEqual(app.staticTexts["mealReview.summary.calories"].label, "550 kcal estimated")
         for label in ["Standard preparation", "Single photo estimate"] {
             let value = app.descendants(matching: .any)[label]
             value.scrollToVisible(in: app)
@@ -317,6 +319,97 @@ final class MealCaptureSmokeTests: XCTestCase {
         calories.scrollToVisible(in: app)
         XCTAssertEqual(calories.label, "550 kcal")
         XCTAssertFalse(app.buttons["Meal draft waiting for review"].exists)
+    }
+
+    func testSummaryAppearsBeforeItemsAndExposesEveryNutritionMetric() {
+        let app = launchFixture(resetAIState: true)
+        openFixtureReview(in: app)
+
+        let summary = app.otherElements["mealReview.summary"]
+        let items = app.otherElements["mealReview.items"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 3))
+        XCTAssertTrue(items.exists)
+        XCTAssertLessThan(summary.frame.minY, items.frame.minY)
+
+        for identifier in [
+            "mealReview.summary.calories",
+            "mealReview.summary.range",
+            "mealReview.summary.macro.protein",
+            "mealReview.summary.macro.carbs",
+            "mealReview.summary.macro.fat",
+            "mealReview.summary.macro.fibre"
+        ] {
+            XCTAssertTrue(app.staticTexts[identifier].exists, identifier)
+        }
+    }
+
+    func testMealLevelEditorPrefillsAndSavesAllSevenNutritionValuesAndNote() {
+        let app = launchFixture(resetAIState: true)
+        openFixtureReview(in: app)
+        app.buttons["mealReview.editValues"].tap()
+
+        XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.textFields["mealNutritionEditor.caloriesBest"].value as? String, "500")
+        XCTAssertEqual(app.textFields["mealNutritionEditor.caloriesLower"].value as? String, "400")
+        XCTAssertEqual(app.textFields["mealNutritionEditor.caloriesUpper"].value as? String, "600")
+
+        replaceText(in: app.textViews["mealNutritionEditor.note"], with: "Extra sauce", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.caloriesLower"], with: "500", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.caloriesBest"], with: "620", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.caloriesUpper"], with: "760", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.protein"], with: "31", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.carbs"], with: "72", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.fat"], with: "18", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.fibre"], with: "8", app: app)
+        app.buttons["mealNutritionEditor.save"].tap()
+
+        XCTAssertEqual(app.staticTexts["mealReview.summary.calories"].label, "620 kcal estimated")
+        XCTAssertEqual(app.staticTexts["mealReview.summary.range"].label, "500–760 kcal estimated range")
+        XCTAssertTrue(app.staticTexts["Meal totals edited separately from detected items"].exists)
+    }
+
+    func testMealLevelEditorBlocksInvalidRangeAndMacro() {
+        let app = launchFixture(resetAIState: true)
+        openFixtureReview(in: app)
+        app.buttons["mealReview.editValues"].tap()
+        replaceText(in: app.textFields["mealNutritionEditor.caloriesLower"], with: "700", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.caloriesBest"], with: "600", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.protein"], with: "1001", app: app)
+
+        XCTAssertTrue(app.staticTexts["mealNutritionEditor.calories.error"].exists)
+        XCTAssertTrue(app.staticTexts["mealNutritionEditor.macros.error"].exists)
+        XCTAssertFalse(app.buttons["mealNutritionEditor.save"].isEnabled)
+    }
+
+    func testItemEditRetainsMealOverrideUntilUseItemSum() {
+        let app = launchFixture(resetAIState: true)
+        openFixtureReview(in: app)
+        app.buttons["mealReview.editValues"].tap()
+        replaceText(in: app.textFields["mealNutritionEditor.caloriesBest"], with: "620", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.caloriesUpper"], with: "760", app: app)
+        app.buttons["mealNutritionEditor.save"].tap()
+
+        app.buttons["mealReview.item.0.edit"].tap()
+        replaceText(in: app.textFields["mealItem.caloriesBest"], with: "400", app: app)
+        app.buttons["Save Item"].tap()
+
+        XCTAssertEqual(app.staticTexts["mealReview.summary.calories"].label, "620 kcal estimated")
+        XCTAssertTrue(app.staticTexts["Meal totals edited separately from detected items"].exists)
+        app.buttons["mealReview.override.useItemSum"].tap()
+        XCTAssertEqual(app.staticTexts["mealReview.summary.calories"].label, "550 kcal estimated")
+        XCTAssertFalse(app.staticTexts["Meal totals edited separately from detected items"].exists)
+    }
+
+    func testMacroOnlyOverrideShowsDetectedItemSumDisclosure() {
+        let app = launchFixture(resetAIState: true)
+        openFixtureReview(in: app)
+        app.buttons["mealReview.editValues"].tap()
+        replaceText(in: app.textFields["mealNutritionEditor.protein"], with: "31", app: app)
+        app.buttons["mealNutritionEditor.save"].tap()
+
+        XCTAssertTrue(app.staticTexts["mealReview.override.notice"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["mealReview.override.itemSum"].exists)
+        XCTAssertEqual(app.staticTexts["mealReview.summary.calories"].label, "500 kcal estimated")
     }
 
     func testInvalidEstimatedItemEditShowsFieldErrorAndBlocksSave() {
@@ -452,18 +545,26 @@ final class MealCaptureSmokeTests: XCTestCase {
     }
 
     func testKeepDraftPersistsReviewEditsBeforeDismissalAndReopen() {
-        let app = XCUIApplication()
-        app.launchArguments = fixtureArguments(resetAIState: true) + ["-FixturePendingMealDraft"]
-        app.launch()
+        let app = launchPendingReviewFixture()
         let pending = app.buttons["Meal draft waiting for review"]
         pending.scrollToVisible(in: app)
         pending.tap()
 
-        replaceText(
-            in: app.textFields["mealReview.mealName"],
-            with: "Saved review estimate",
-            app: app
-        )
+        app.buttons["mealReview.editValues"].tap()
+        XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
+        replaceText(in: app.textFields["mealNutritionEditor.mealName"], with: "Saved review estimate", app: app)
+        let expectedTimestampValue = changeEditorTime(in: app)
+        replaceText(in: app.textViews["mealNutritionEditor.note"], with: "Extra sauce", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.caloriesLower"], with: "500", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.caloriesBest"], with: "620", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.caloriesUpper"], with: "760", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.protein"], with: "31", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.carbs"], with: "72", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.fat"], with: "18", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.fibre"], with: "8", app: app)
+        app.buttons["mealNutritionEditor.save"].tap()
+
+        XCTAssertEqual(app.staticTexts["mealReview.summary.calories"].label, "620 kcal estimated")
         app.navigationBars["Review Estimate"].buttons["Cancel"].tap()
         app.buttons["Keep Draft"].tap()
         XCTAssertFalse(app.navigationBars["Review Estimate"].waitForExistence(timeout: 2))
@@ -471,10 +572,82 @@ final class MealCaptureSmokeTests: XCTestCase {
         let restored = app.buttons["Meal draft waiting for review"]
         restored.scrollToVisible(in: app)
         restored.tap()
-        XCTAssertEqual(
-            app.textFields["mealReview.mealName"].value as? String,
-            "Saved review estimate"
+        XCTAssertEqual(app.staticTexts["mealReview.summary.calories"].label, "620 kcal estimated")
+        app.buttons["mealReview.editValues"].tap()
+        XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
+        assertValue("Saved review estimate", in: app.textFields["mealNutritionEditor.mealName"], app: app)
+        assertTimestamp(
+            expectedTimestampValue,
+            in: app.datePickers["mealNutritionEditor.timestamp"],
+            app: app
         )
+        assertValue("Extra sauce", in: app.textViews["mealNutritionEditor.note"], app: app)
+        assertValue("500", in: app.textFields["mealNutritionEditor.caloriesLower"], app: app)
+        assertValue("620", in: app.textFields["mealNutritionEditor.caloriesBest"], app: app)
+        assertValue("760", in: app.textFields["mealNutritionEditor.caloriesUpper"], app: app)
+        assertValue("31.0", in: app.textFields["mealNutritionEditor.protein"], app: app)
+        assertValue("72.0", in: app.textFields["mealNutritionEditor.carbs"], app: app)
+        assertValue("18.0", in: app.textFields["mealNutritionEditor.fat"], app: app)
+        assertValue("8.0", in: app.textFields["mealNutritionEditor.fibre"], app: app)
+    }
+
+    func testEditorBackgroundAutosavesAllValuesBeforeReopen() {
+        let app = launchPendingReviewFixture()
+        let pending = app.buttons["Meal draft waiting for review"]
+        pending.scrollToVisible(in: app)
+        pending.tap()
+        app.buttons["mealReview.editValues"].tap()
+        XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
+
+        replaceText(in: app.textFields["mealNutritionEditor.mealName"], with: "Background saved meal", app: app)
+        let expectedTimestampValue = changeEditorTime(in: app)
+        replaceText(in: app.textViews["mealNutritionEditor.note"], with: "Background note", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.caloriesLower"], with: "500", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.caloriesBest"], with: "620", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.caloriesUpper"], with: "760", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.protein"], with: "31", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.carbs"], with: "72", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.fat"], with: "18", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.fibre"], with: "8", app: app)
+
+        XCUIDevice.shared.press(.home)
+        let backgrounded = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                app.state == .runningBackground || app.state == .runningBackgroundSuspended
+            },
+            object: app
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [backgrounded], timeout: 5), .completed)
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+        XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
+
+        app.navigationBars["Edit Meal Values"].buttons["Cancel"].tap()
+        XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 3))
+        app.navigationBars["Review Estimate"].buttons["Cancel"].tap()
+        app.buttons["Keep Draft"].tap()
+        XCTAssertFalse(app.navigationBars["Review Estimate"].waitForExistence(timeout: 2))
+
+        let restored = app.buttons["Meal draft waiting for review"]
+        restored.scrollToVisible(in: app)
+        restored.tap()
+        XCTAssertEqual(app.staticTexts["mealReview.summary.calories"].label, "620 kcal estimated")
+        app.buttons["mealReview.editValues"].tap()
+        XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
+        assertValue("Background saved meal", in: app.textFields["mealNutritionEditor.mealName"], app: app)
+        assertTimestamp(
+            expectedTimestampValue,
+            in: app.datePickers["mealNutritionEditor.timestamp"],
+            app: app
+        )
+        assertValue("Background note", in: app.textViews["mealNutritionEditor.note"], app: app)
+        assertValue("500", in: app.textFields["mealNutritionEditor.caloriesLower"], app: app)
+        assertValue("620", in: app.textFields["mealNutritionEditor.caloriesBest"], app: app)
+        assertValue("760", in: app.textFields["mealNutritionEditor.caloriesUpper"], app: app)
+        assertValue("31.0", in: app.textFields["mealNutritionEditor.protein"], app: app)
+        assertValue("72.0", in: app.textFields["mealNutritionEditor.carbs"], app: app)
+        assertValue("18.0", in: app.textFields["mealNutritionEditor.fat"], app: app)
+        assertValue("8.0", in: app.textFields["mealNutritionEditor.fibre"], app: app)
     }
 
     func testFailedKeepAndDiscardStayVisibleWithCuratedStorageError() {
@@ -486,11 +659,15 @@ final class MealCaptureSmokeTests: XCTestCase {
         pending.scrollToVisible(in: app)
         pending.tap()
 
+        app.buttons["mealReview.editValues"].tap()
+        XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
         replaceText(
-            in: app.textFields["mealReview.mealName"],
+            in: app.textFields["mealNutritionEditor.mealName"],
             with: "Unsaved review estimate",
             app: app
         )
+        app.buttons["mealNutritionEditor.save"].tap()
+        XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 3))
         app.navigationBars["Review Estimate"].buttons["Cancel"].tap()
         app.buttons["Keep Draft"].tap()
 
@@ -567,15 +744,15 @@ final class MealCaptureSmokeTests: XCTestCase {
         replaceText(in: app.textFields["mealItem.name"], with: "Added item", app: app)
         app.buttons["Save Item"].tap()
         for _ in 0..<8 { app.swipeDown() }
-        XCTAssertTrue(app.staticTexts["501 kcal"].exists)
+        XCTAssertEqual(app.staticTexts["mealReview.summary.calories"].label, "501 kcal estimated")
 
         let remove = app.buttons["mealReview.item.2.remove"]
         remove.scrollToVisible(in: app)
         XCTAssertTrue(remove.label.hasPrefix("Remove estimated item Added item"))
         remove.tap()
-        let restoredTotal = app.staticTexts["500 kcal"]
+        let restoredTotal = app.staticTexts["mealReview.summary.calories"]
         restoredTotal.scrollBackToVisible(in: app)
-        XCTAssertTrue(restoredTotal.exists)
+        XCTAssertEqual(restoredTotal.label, "500 kcal estimated")
         XCTAssertFalse(app.descendants(matching: .any).matching(
             NSPredicate(format: "label CONTAINS[c] 'Measured'")
         ).firstMatch.exists)
@@ -605,6 +782,18 @@ final class MealCaptureSmokeTests: XCTestCase {
     private func launchFixture(resetAIState: Bool, includeMeal: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = fixtureArguments(resetAIState: resetAIState, includeMeal: includeMeal)
+        app.launch()
+        return app
+    }
+
+    private func launchPendingReviewFixture() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = fixtureArguments(resetAIState: true) + [
+            "-FixturePendingMealDraft",
+            "-AppleLanguages", "(en)",
+            "-AppleLocale", "en_US"
+        ]
+        app.launchEnvironment["TZ"] = "Asia/Singapore"
         app.launch()
         return app
     }
@@ -667,11 +856,95 @@ final class MealCaptureSmokeTests: XCTestCase {
 
     private func replaceText(in field: XCUIElement, with text: String, app: XCUIApplication) {
         field.scrollToVisible(in: app)
+        if !field.exists {
+            field.scrollBackToVisible(in: app)
+        }
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        if !field.isHittable {
+            dismissKeyboard(in: app)
+            field.scrollToVisible(in: app)
+        }
         field.tap()
-        if let current = field.value as? String {
+        if field.elementType == .textView,
+           let current = field.value as? String {
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.85)).tap()
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        } else if let current = field.value as? String {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
         }
         field.typeText(text)
+        dismissKeyboard(in: app)
+        XCTAssertEqual(field.value as? String, text)
+    }
+
+    private func assertValue(_ expected: String, in element: XCUIElement, app: XCUIApplication) {
+        element.scrollToVisible(in: app)
+        if !element.exists {
+            element.scrollBackToVisible(in: app)
+        }
+        XCTAssertTrue(element.waitForExistence(timeout: 3))
+        XCTAssertEqual(element.value as? String, expected)
+    }
+
+    private func dismissKeyboard(in app: XCUIApplication) {
+        guard app.keyboards.firstMatch.exists else { return }
+        let done = app.buttons["Done"]
+        if done.exists && done.isHittable {
+            done.tap()
+        } else {
+            app.swipeDown()
+        }
+    }
+
+    private func changeEditorTime(
+        in app: XCUIApplication
+    ) -> (pickerValue: String, timeButtonLabel: String) {
+        let picker = app.datePickers["mealNutritionEditor.timestamp"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 3))
+        let timeButton = picker.buttons.allElementsBoundByIndex.last
+        XCTAssertNotNil(timeButton)
+        XCTAssertTrue(timeButton?.isHittable == true)
+        let originalTimeLabel = timeButton?.label
+        timeButton?.tap()
+
+        XCTAssertTrue(app.pickerWheels.firstMatch.waitForExistence(timeout: 3))
+        let wheels = app.pickerWheels.allElementsBoundByIndex
+        if wheels.count == 3 {
+            wheels[0].adjust(toPickerWheelValue: "1")
+            wheels[1].adjust(toPickerWheelValue: "45")
+            wheels[2].adjust(toPickerWheelValue: "PM")
+        } else if wheels.count == 2 {
+            wheels[0].adjust(toPickerWheelValue: "13")
+            wheels[1].adjust(toPickerWheelValue: "45")
+        } else {
+            XCTFail("Expected two or three time picker wheels, found \(wheels.count)")
+        }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+        XCTAssertTrue(picker.waitForExistence(timeout: 3))
+        let changedTimeButton = picker.buttons.allElementsBoundByIndex.last
+        XCTAssertNotNil(changedTimeButton)
+        XCTAssertNotEqual(changedTimeButton?.label, originalTimeLabel)
+        return (
+            picker.value as? String ?? "",
+            changedTimeButton?.label ?? ""
+        )
+    }
+
+    private func assertTimestamp(
+        _ expected: (pickerValue: String, timeButtonLabel: String),
+        in picker: XCUIElement,
+        app: XCUIApplication
+    ) {
+        picker.scrollToVisible(in: app)
+        if !picker.exists {
+            picker.scrollBackToVisible(in: app)
+        }
+        XCTAssertTrue(picker.waitForExistence(timeout: 3))
+        XCTAssertEqual(picker.value as? String, expected.pickerValue)
+        XCTAssertEqual(
+            picker.buttons.allElementsBoundByIndex.last?.label,
+            expected.timeButtonLabel
+        )
     }
 
     private func captureVisualQA(suffix: String, extraArguments: [String]) throws {
@@ -925,8 +1198,13 @@ private extension XCUIElement {
                 return
             }
             let form = app.collectionViews.firstMatch
-            if form.exists {
+            let shouldScrollBack = exists && !frame.isEmpty && frame.midY < visibleFrame.minY
+            if form.exists && shouldScrollBack {
+                form.swipeDown()
+            } else if form.exists {
                 form.swipeUp()
+            } else if shouldScrollBack {
+                app.swipeDown()
             } else {
                 app.swipeUp()
             }

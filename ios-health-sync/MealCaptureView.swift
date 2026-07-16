@@ -388,23 +388,6 @@ final class MealDraftWorkflow: ObservableObject {
         publish(persisted)
     }
 
-    func persistReview(
-        reviewedEstimate: MealEstimate,
-        mealTimestamp: Date
-    ) throws {
-        guard let draft else {
-            throw MealDraftWorkflowError.draftUnavailable
-        }
-        try persistReview(
-            reviewedEstimate: ReviewedMealEstimate(
-                estimate: reviewedEstimate,
-                nutritionOverride: draft.nutritionOverride
-            ),
-            mealTimestamp: mealTimestamp,
-            note: draft.note
-        )
-    }
-
     func waitForCurrentAnalysis() async {
         let task = analysisTask
         await task?.value

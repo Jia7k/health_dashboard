@@ -481,25 +481,6 @@ final class MealDraftConfirmationService {
         }
     }
 
-    func confirm(
-        draftID: UUID,
-        reviewedEstimate: MealEstimate,
-        mealTimestamp: Date
-    ) throws -> Meal {
-        try confirm(
-            draftID: draftID,
-            mealTimestamp: mealTimestamp
-        ) { draft in
-            (
-                ReviewedMealEstimate(
-                    estimate: reviewedEstimate,
-                    nutritionOverride: draft.nutritionOverride
-                ),
-                draft.note
-            )
-        }
-    }
-
     private func confirm(
         draftID: UUID,
         mealTimestamp: Date,

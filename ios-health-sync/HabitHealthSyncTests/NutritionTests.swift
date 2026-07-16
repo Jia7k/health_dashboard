@@ -2176,8 +2176,12 @@ final class NutritionTests: XCTestCase {
         )
 
         let confirmed = try coordinator.confirmMealDraft(
-            reviewedEstimate: try XCTUnwrap(draft.estimate),
-            mealTimestamp: draft.mealTimestamp
+            reviewedEstimate: ReviewedMealEstimate(
+                estimate: try XCTUnwrap(draft.estimate),
+                nutritionOverride: nutritionOverride
+            ),
+            mealTimestamp: draft.mealTimestamp,
+            note: draft.note
         )
 
         XCTAssertNil(try draftStore.load())

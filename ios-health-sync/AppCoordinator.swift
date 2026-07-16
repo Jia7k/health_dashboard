@@ -235,24 +235,6 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    @discardableResult
-    func confirmMealDraft(
-        reviewedEstimate: MealEstimate,
-        mealTimestamp: Date
-    ) throws -> Meal {
-        try confirmPendingMealDraft { draft, confirmation in
-            try confirmation.confirm(
-                draftID: draft.id,
-                reviewedEstimate: ReviewedMealEstimate(
-                    estimate: reviewedEstimate,
-                    nutritionOverride: draft.nutritionOverride
-                ),
-                mealTimestamp: mealTimestamp,
-                note: draft.note
-            )
-        }
-    }
-
     private func confirmPendingMealDraft(
         _ confirm: (
             PendingMealDraft,
