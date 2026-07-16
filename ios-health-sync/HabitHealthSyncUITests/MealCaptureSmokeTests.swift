@@ -678,7 +678,21 @@ final class MealCaptureSmokeTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = fixtureArguments(resetAIState: true) + extraArguments
         app.launch()
-        openFixturePhoto(in: app)
+        app.tabBars.buttons["Meal"].tap()
+        let takePhoto = app.buttons["Take Photo"]
+        takePhoto.scrollToVisible(in: app)
+        XCTAssertTrue(takePhoto.waitForExistence(timeout: 3))
+        XCTAssertTrue(takePhoto.isHittable)
+        takePhoto.tap()
+
+        assertNativeFocusCamera(
+            in: app,
+            accessibilityXXXL: suffix == "ax3"
+        )
+        try capture(app, at: "/private/tmp/native-focus-camera-\(suffix).png")
+
+        app.buttons["mealCamera.shutter"].tap()
+        XCTAssertTrue(app.otherElements["mealCapture.photo"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["AI photo consent"].waitForExistence(timeout: 5))
         try app.screenshot().pngRepresentation.write(
             to: URL(fileURLWithPath: "/private/tmp/task5-consent-top-\(suffix).png")
@@ -696,9 +710,7 @@ final class MealCaptureSmokeTests: XCTestCase {
         note.scrollToVisible(in: app)
         XCTAssertTrue(note.waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["0/500 characters"].exists)
-        try app.screenshot().pngRepresentation.write(
-            to: URL(fileURLWithPath: "/private/tmp/task5-capture-\(suffix).png")
-        )
+        try capture(app, at: "/private/tmp/native-focus-prepared-\(suffix).png")
 
         discardPreparedPhotoAndClose(in: app)
         openAISettings(in: app)
@@ -720,6 +732,69 @@ final class MealCaptureSmokeTests: XCTestCase {
             to: URL(fileURLWithPath: "/private/tmp/task5-settings-disclosure-bottom-\(suffix).png")
         )
         app.terminate()
+    }
+
+    private func assertNativeFocusCamera(
+        in app: XCUIApplication,
+        accessibilityXXXL: Bool
+    ) {
+        for identifier in [
+            "mealCamera.close",
+            "mealCamera.flash",
+            "mealCamera.library",
+            "mealCamera.shutter",
+            "mealCamera.switch"
+        ] {
+            XCTAssertTrue(
+                app.buttons[identifier].waitForExistence(timeout: 3),
+                identifier
+            )
+        }
+
+        let shutter = app.buttons["mealCamera.shutter"]
+        XCTAssertTrue(shutter.isHittable)
+
+        guard accessibilityXXXL else { return }
+
+        let visibleBounds = app.frame
+        for identifier in [
+            "mealCamera.close",
+            "mealCamera.library",
+            "mealCamera.shutter",
+            "mealCamera.switch"
+        ] {
+            let control = app.buttons[identifier]
+            XCTAssertTrue(control.isHittable, identifier)
+            XCTAssertFalse(control.frame.isEmpty, identifier)
+            XCTAssertGreaterThanOrEqual(control.frame.width, 44, identifier)
+            XCTAssertGreaterThanOrEqual(control.frame.height, 44, identifier)
+            XCTAssertLessThanOrEqual(control.frame.width, 96, identifier)
+            XCTAssertLessThanOrEqual(control.frame.height, 96, identifier)
+            XCTAssertTrue(
+                visibleBounds.contains(control.frame),
+                "\(identifier) frame \(control.frame) is outside \(visibleBounds)"
+            )
+        }
+
+        let close = app.buttons["mealCamera.close"]
+        let library = app.buttons["mealCamera.library"]
+        let switchCamera = app.buttons["mealCamera.switch"]
+        XCTAssertLessThanOrEqual(close.frame.minX, visibleBounds.minX + 24)
+        XCTAssertLessThanOrEqual(library.frame.minX, visibleBounds.minX + 24)
+        XCTAssertGreaterThanOrEqual(
+            switchCamera.frame.maxX,
+            visibleBounds.maxX - 24
+        )
+        XCTAssertEqual(shutter.frame.midX, visibleBounds.midX, accuracy: 1)
+
+        let instruction = app.staticTexts["mealCamera.instruction"]
+        XCTAssertTrue(instruction.waitForExistence(timeout: 3))
+        XCTAssertEqual(instruction.label, "Keep the whole plate visible")
+        XCTAssertFalse(instruction.frame.isEmpty)
+        XCTAssertTrue(
+            visibleBounds.contains(instruction.frame),
+            "Instruction frame \(instruction.frame) is outside \(visibleBounds)"
+        )
     }
 
     private func captureTask6VisualQA(suffix: String, extraArguments: [String]) throws {

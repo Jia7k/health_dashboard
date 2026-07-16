@@ -19,6 +19,12 @@ Use an iPhone 17 Pro simulator for deterministic UI work. In the scheme's **Run 
 
 The standard, missing-activity, and no-sleep fixture modes are covered by automated tests. The reset argument is normally paired with `-FixtureDashboard`.
 
+### Native Focus meal camera
+
+Fixture launches render the production Native Focus overlay over a deterministic local image when **Take Photo** is selected. This verifies layout, explicit capture, accessibility identifiers, sanitizer handoff, consent, and explicit analysis without claiming camera-hardware coverage.
+
+On a physical iPhone, verify first permission, denial recovery, close without capture, library handoff, supported flash states, front/rear switching, one successful capture, double-shutter suppression, background interruption, and VoiceOver labels. Record pass/fail only; do not retain personal meal images.
+
 ### Physical iPhone
 
 1. Connect and unlock the iPhone, accept any trust prompt, and enable Developer Mode if iOS requests it.
