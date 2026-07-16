@@ -205,3 +205,61 @@ struct MealCameraOverlayView: View {
         .accessibilityIdentifier(identifier)
     }
 }
+
+struct FixtureMealCameraView: View {
+    private let jpegData: Data
+    @StateObject private var controller: MealCameraOverlayController
+
+    init(
+        jpegData: Data,
+        onCapture: @escaping (MealPhotoInput) -> Void,
+        onChoosePhoto: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.jpegData = jpegData
+        _controller = StateObject(wrappedValue: MealCameraOverlayController(
+            isFlashAvailable: false,
+            canSwitchCamera: true,
+            onClose: onCancel,
+            onChoosePhoto: onChoosePhoto,
+            onFlashModeChanged: { _ in },
+            onCameraPositionChanged: { _ in },
+            onCapture: { onCapture(.encodedData(jpegData)) }
+        ))
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let image = UIImage(data: jpegData) {
+                GeometryReader { proxy in
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .clipped()
+                }
+                .ignoresSafeArea()
+                .accessibilityHidden(true)
+            }
+            MealCameraOverlayView(controller: controller)
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+extension MealCameraOverlayController.FlashMode {
+    var uiKitMode: UIImagePickerController.CameraFlashMode {
+        switch self {
+        case .off: .off
+        case .auto: .auto
+        case .on: .on
+        }
+    }
+}
+
+extension MealCameraOverlayController.CameraPosition {
+    var uiKitDevice: UIImagePickerController.CameraDevice {
+        self == .rear ? .rear : .front
+    }
+}

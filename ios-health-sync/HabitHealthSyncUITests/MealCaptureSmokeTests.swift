@@ -2,6 +2,36 @@ import XCTest
 
 @MainActor
 final class MealCaptureSmokeTests: XCTestCase {
+    func testNativeFocusFixtureSupportsCancelLibraryAndCaptureWithoutLogging() {
+        let app = launchFixture(resetAIState: true)
+        app.tabBars.buttons["Meal"].tap()
+        app.buttons["Take Photo"].tap()
+
+        for identifier in [
+            "mealCamera.close",
+            "mealCamera.flash",
+            "mealCamera.instruction",
+            "mealCamera.library",
+            "mealCamera.shutter",
+            "mealCamera.switch"
+        ] {
+            XCTAssertTrue(app.descendants(matching: .any)[identifier].waitForExistence(timeout: 3))
+        }
+
+        app.buttons["mealCamera.close"].tap()
+        XCTAssertTrue(app.navigationBars["Meal Photo"].waitForExistence(timeout: 3))
+        app.navigationBars["Meal Photo"].buttons["Close"].tap()
+        app.tabBars.buttons["Today"].tap()
+        XCTAssertEqual(app.staticTexts["fuel.calories"].label, "0 kcal")
+        XCTAssertFalse(app.buttons["Meal draft waiting for review"].exists)
+
+        app.tabBars.buttons["Meal"].tap()
+        app.buttons["Take Photo"].tap()
+        app.buttons["mealCamera.shutter"].tap()
+        XCTAssertTrue(app.otherElements["mealCapture.photo"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["AI photo consent"].waitForExistence(timeout: 5))
+    }
+
     func testFixturePhotoRequiresDisclosureAndDeclineKeepsManualEntryAvailable() {
         let app = launchFixture(resetAIState: true)
         app.tabBars.buttons["Meal"].tap()

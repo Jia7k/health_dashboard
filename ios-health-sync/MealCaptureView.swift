@@ -639,6 +639,7 @@ struct MealCaptureView: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showsPhotoPicker = false
     @State private var showsCamera = false
+    @State private var opensPhotoPickerAfterCamera = false
     @State private var showsConsent = false
     @State private var didOpenInitialSource = false
     @State private var errorMessage: String?
@@ -699,19 +700,28 @@ struct MealCaptureView: View {
             matching: .images,
             preferredItemEncoding: .current
         )
-        .fullScreenCover(isPresented: $showsCamera) {
-            MealCameraPicker(
-                onCapture: { input in
-                    showsCamera = false
-                    startPreparation(input)
-                },
-                onFailure: { error in
-                    showsCamera = false
-                    errorMessage = MealDraftPublicMessage.captureError(error)
-                },
-                onCancel: { showsCamera = false }
-            )
-            .ignoresSafeArea()
+        .fullScreenCover(
+            isPresented: $showsCamera,
+            onDismiss: openQueuedPhotoPicker
+        ) {
+            if let fixtureJPEG {
+                FixtureMealCameraView(
+                    jpegData: fixtureJPEG,
+                    onCapture: finishCameraCapture,
+                    onChoosePhoto: handOffCameraToLibrary,
+                    onCancel: { showsCamera = false }
+                )
+            } else {
+                MealCameraPicker(
+                    onCapture: finishCameraCapture,
+                    onFailure: { error in
+                        showsCamera = false
+                        errorMessage = MealDraftPublicMessage.captureError(error)
+                    },
+                    onChoosePhoto: handOffCameraToLibrary,
+                    onCancel: { showsCamera = false }
+                )
+            }
         }
         .sheet(isPresented: $showsConsent) {
             AIConsentView(
@@ -970,7 +980,7 @@ struct MealCaptureView: View {
     private func open(_ source: MealPhotoSourceChoice) {
         switch source {
         case .camera:
-            guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+            guard fixtureJPEG != nil || UIImagePickerController.isSourceTypeAvailable(.camera) else {
                 errorMessage = "Camera is unavailable. Choose a photo or use Manual Entry."
                 return
             }
@@ -986,6 +996,22 @@ struct MealCaptureView: View {
         case .pending:
             break
         }
+    }
+
+    private func finishCameraCapture(_ input: MealPhotoInput) {
+        showsCamera = false
+        startPreparation(input)
+    }
+
+    private func handOffCameraToLibrary() {
+        opensPhotoPickerAfterCamera = true
+        showsCamera = false
+    }
+
+    private func openQueuedPhotoPicker() {
+        guard opensPhotoPickerAfterCamera else { return }
+        opensPhotoPickerAfterCamera = false
+        showsPhotoPicker = true
     }
 
     private func load(_ item: PhotosPickerItem) {
@@ -1206,34 +1232,90 @@ struct MealCaptureView: View {
 struct MealCameraPicker: UIViewControllerRepresentable {
     let onCapture: (MealPhotoInput) -> Void
     let onFailure: (Error) -> Void
+    let onChoosePhoto: () -> Void
     let onCancel: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onCapture: onCapture, onFailure: onFailure, onCancel: onCancel)
+        Coordinator(
+            onCapture: onCapture,
+            onFailure: onFailure,
+            onChoosePhoto: onChoosePhoto,
+            onCancel: onCancel
+        )
     }
 
     func makeUIViewController(context: Context) -> UIImagePickerController {
         let picker = UIImagePickerController()
         picker.sourceType = .camera
         picker.cameraCaptureMode = .photo
+        picker.mediaTypes = [UTType.image.identifier]
+        picker.allowsEditing = false
+        picker.cameraDevice = .rear
+        picker.cameraFlashMode = .off
+        picker.showsCameraControls = false
         picker.delegate = context.coordinator
+
+        let controller = MealCameraOverlayController(
+            isFlashAvailable: UIImagePickerController.isFlashAvailable(for: .rear),
+            canSwitchCamera: UIImagePickerController.isCameraDeviceAvailable(.front),
+            onClose: onCancel,
+            onChoosePhoto: onChoosePhoto,
+            onFlashModeChanged: { [weak picker] mode in
+                picker?.cameraFlashMode = mode.uiKitMode
+            },
+            onCameraPositionChanged: { [weak picker, weak coordinator = context.coordinator] position in
+                let device = position.uiKitDevice
+                guard UIImagePickerController.isCameraDeviceAvailable(device) else { return }
+                picker?.cameraDevice = device
+                coordinator?.overlayController?.updateFlashAvailability(
+                    UIImagePickerController.isFlashAvailable(for: device)
+                )
+            },
+            onCapture: { [weak picker] in picker?.takePicture() }
+        )
+        let host = UIHostingController(rootView: MealCameraOverlayView(controller: controller))
+        host.view.backgroundColor = .clear
+        host.view.frame = picker.view.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        picker.addChild(host)
+        picker.cameraOverlayView = host.view
+        host.didMove(toParent: picker)
+        context.coordinator.overlayController = controller
+        context.coordinator.overlayHost = host
         return picker
     }
 
     func updateUIViewController(_: UIImagePickerController, context _: Context) {}
 
+    static func dismantleUIViewController(
+        _ picker: UIImagePickerController,
+        coordinator: Coordinator
+    ) {
+        picker.cameraOverlayView = nil
+        picker.delegate = nil
+        coordinator.overlayHost?.willMove(toParent: nil)
+        coordinator.overlayHost?.removeFromParent()
+        coordinator.overlayController = nil
+        coordinator.overlayHost = nil
+    }
+
     final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        var overlayController: MealCameraOverlayController?
+        var overlayHost: UIHostingController<MealCameraOverlayView>?
         let onCapture: (MealPhotoInput) -> Void
         let onFailure: (Error) -> Void
+        let onChoosePhoto: () -> Void
         let onCancel: () -> Void
 
         init(
             onCapture: @escaping (MealPhotoInput) -> Void,
             onFailure: @escaping (Error) -> Void,
+            onChoosePhoto: @escaping () -> Void,
             onCancel: @escaping () -> Void
         ) {
             self.onCapture = onCapture
             self.onFailure = onFailure
+            self.onChoosePhoto = onChoosePhoto
             self.onCancel = onCancel
         }
 
