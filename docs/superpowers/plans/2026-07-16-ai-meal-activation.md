@@ -40,7 +40,7 @@
 - Consumes: `origin/main` at or after merge commit `8f36cd7`.
 - Produces: a clean isolated Git worktree used for every remaining task.
 
-- [ ] **Step 1: Confirm the old workspace remains dirty and untouched**
+- [x] **Step 1: Confirm the old workspace remains dirty and untouched**
 
 Run:
 
@@ -50,7 +50,7 @@ git -C /Users/jiarong/Documents/habitTracker status --short
 
 Expected: existing modified and untracked files are listed. Do not stash, reset, clean, checkout, or overwrite them.
 
-- [ ] **Step 2: Confirm the latest remote branch contains Good Day Guild**
+- [x] **Step 2: Confirm the latest remote branch contains Good Day Guild**
 
 Run:
 
@@ -61,7 +61,7 @@ git -C /Users/jiarong/Documents/habitTracker log -1 --oneline origin/main
 
 Expected: `origin/main` resolves successfully and its history contains merge commit `8f36cd7` or a newer descendant.
 
-- [ ] **Step 3: Create the isolated worktree**
+- [x] **Step 3: Create the isolated worktree**
 
 Use the `superpowers:using-git-worktrees` skill. Create a new local branch named `codex/activate-ai-meals` from `origin/main` at:
 
@@ -71,7 +71,7 @@ Use the `superpowers:using-git-worktrees` skill. Create a new local branch named
 
 Expected: the new worktree is clean, contains `ios-health-sync/MealCaptureView.swift`, and contains `meal-proxy/api/meal-estimate.mjs`.
 
-- [ ] **Step 4: Verify the baseline**
+- [x] **Step 4: Verify the baseline**
 
 Run:
 
@@ -100,7 +100,7 @@ Expected: 312 Node tests pass, 242 native unit tests pass, and `git diff --check
 - Consumes: the official OpenAI model page for `gpt-5.6-terra` and the existing paid evaluation gate.
 - Produces: documentation that permits the exact evaluated catalog identifier while still requiring re-evaluation before any model change.
 
-- [ ] **Step 1: Write the failing documentation assertion**
+- [x] **Step 1: Write the failing documentation assertion**
 
 Replace the immutable-only assertion in `tests/meal-proxy-deployment.test.mjs` with:
 
@@ -111,7 +111,7 @@ assert.match(
 );
 ```
 
-- [ ] **Step 2: Run the focused test and confirm failure**
+- [x] **Step 2: Run the focused test and confirm failure**
 
 Run:
 
@@ -121,7 +121,7 @@ node --test tests/meal-proxy-deployment.test.mjs
 
 Expected: FAIL because `meal-proxy/README.md` still prohibits every alias and does not contain the new evaluated-catalog rule.
 
-- [ ] **Step 3: Update the paid-model and deployment rules**
+- [x] **Step 3: Update the paid-model and deployment rules**
 
 In `meal-proxy/README.md`, replace the immutable-only requirement with these exact requirements:
 
@@ -131,7 +131,7 @@ Set `OPENAI_MODEL` only to the exact evaluated catalog identifier recorded by th
 
 Update the numbered deployment step to require the same exact evaluated identifier.
 
-- [ ] **Step 4: Run focused and complete offline tests**
+- [x] **Step 4: Run focused and complete offline tests**
 
 Run:
 
@@ -142,7 +142,7 @@ npm test
 
 Expected: the deployment test passes and all 312 offline Node tests pass.
 
-- [ ] **Step 5: Commit the model rule**
+- [x] **Step 5: Commit the model rule**
 
 Run:
 
