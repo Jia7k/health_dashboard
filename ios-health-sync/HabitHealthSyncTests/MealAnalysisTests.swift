@@ -12,6 +12,58 @@ final class MealAnalysisTests: XCTestCase {
         super.tearDown()
     }
 
+    @MainActor
+    func testNativeFocusControllerCyclesAvailableFlashAndSwitchesCamera() {
+        var flashChanges: [MealCameraOverlayController.FlashMode] = []
+        var cameraChanges: [MealCameraOverlayController.CameraPosition] = []
+        let controller = MealCameraOverlayController(
+            isFlashAvailable: true,
+            canSwitchCamera: true,
+            onClose: {},
+            onChoosePhoto: {},
+            onFlashModeChanged: { flashChanges.append($0) },
+            onCameraPositionChanged: { cameraChanges.append($0) },
+            onCapture: {}
+        )
+
+        controller.cycleFlash()
+        controller.cycleFlash()
+        controller.cycleFlash()
+        controller.switchCamera()
+        controller.switchCamera()
+
+        XCTAssertEqual(flashChanges, [.auto, .on, .off])
+        XCTAssertEqual(controller.flashMode, .off)
+        XCTAssertEqual(cameraChanges, [.front, .rear])
+        XCTAssertEqual(controller.cameraPosition, .rear)
+    }
+
+    @MainActor
+    func testNativeFocusControllerSuppressesSecondCaptureAndUnavailableControls() {
+        var captureCount = 0
+        var flashCount = 0
+        var switchCount = 0
+        let controller = MealCameraOverlayController(
+            isFlashAvailable: false,
+            canSwitchCamera: false,
+            onClose: {},
+            onChoosePhoto: {},
+            onFlashModeChanged: { _ in flashCount += 1 },
+            onCameraPositionChanged: { _ in switchCount += 1 },
+            onCapture: { captureCount += 1 }
+        )
+
+        controller.cycleFlash()
+        controller.switchCamera()
+        controller.capture()
+        controller.capture()
+
+        XCTAssertEqual(flashCount, 0)
+        XCTAssertEqual(switchCount, 0)
+        XCTAssertEqual(captureCount, 1)
+        XCTAssertTrue(controller.isCapturing)
+    }
+
     func testSchemaVersionOneDecodesUnknownVersionRequiresUpdateAndRequestIDMustMatch() throws {
         let decoder = StrictMealResponseDecoder()
         let estimate = try decoder.decode(validEstimateData(), expectedRequestId: requestId)
