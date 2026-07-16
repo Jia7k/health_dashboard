@@ -387,8 +387,20 @@ private struct StrictProxyErrorDecoder {
                 retryAfterSeconds: boundedRetryAfterHeader(retryAfterHeader) ?? retryAfterSeconds
             )
         } catch let error as MealAnalysisError {
+            if status == 429,
+               !declaresProxySchemaVersion(data),
+               case .invalidResponse = error {
+                return .rateLimited(
+                    retryAfterSeconds: boundedRetryAfterHeader(retryAfterHeader)
+                )
+            }
             throw error
         } catch {
+            if status == 429, !declaresProxySchemaVersion(data) {
+                return .rateLimited(
+                    retryAfterSeconds: boundedRetryAfterHeader(retryAfterHeader)
+                )
+            }
             throw MealAnalysisError.invalidResponse
         }
     }
@@ -412,6 +424,15 @@ private struct StrictProxyErrorDecoder {
             return nil
         }
         return value
+    }
+
+    private func declaresProxySchemaVersion(_ data: Data) -> Bool {
+        if let object = try? JSONSerialization.jsonObject(with: data),
+           let envelope = object as? [String: Any],
+           envelope.keys.contains("schemaVersion") {
+            return true
+        }
+        return data.range(of: Data("\"schemaVersion\"".utf8)) != nil
     }
 }
 

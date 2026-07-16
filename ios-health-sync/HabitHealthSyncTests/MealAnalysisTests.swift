@@ -541,6 +541,28 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertEqual(invalidBodyError as? MealAnalysisError, .invalidResponse)
     }
 
+    func testEdgeRateLimitWithoutProxyEnvelopeStillMapsToRateLimited() async throws {
+        MealAnalysisURLProtocol.install { _ in
+            MealAnalysisURLProtocol.Stub(
+                response: HTTPURLResponse(
+                    url: URL(string: "http://example.test/api/meal-estimate")!,
+                    statusCode: 429,
+                    httpVersion: nil,
+                    headerFields: [
+                        "Content-Type": "text/plain; charset=utf-8",
+                        "Retry-After": "17"
+                    ]
+                )!,
+                data: Data("Too many requests".utf8)
+            )
+        }
+        let client = try testClient(keychain: RecordingKeychainStore(token: UUID().uuidString))
+
+        let error = await captureAsyncError { try await client.analyze(validRequest()) }
+
+        XCTAssertEqual(error as? MealAnalysisError, .rateLimited(retryAfterSeconds: 17))
+    }
+
     func testTransportFailuresMapToTypedUserFacingErrors() async throws {
         let client = try testClient(keychain: RecordingKeychainStore(token: UUID().uuidString))
 
