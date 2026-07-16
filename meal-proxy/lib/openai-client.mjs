@@ -1,5 +1,5 @@
 import {
-  mealEstimateJsonSchema,
+  mealEstimateOpenAIJsonSchema,
   validateMealEstimate
 } from "./meal-schema.mjs";
 
@@ -111,7 +111,7 @@ function buildRequestBody(input, model) {
         type: "json_schema",
         name: "meal_estimate",
         strict: true,
-        schema: mealEstimateJsonSchema
+        schema: mealEstimateOpenAIJsonSchema
       }
     },
     prompt_cache_options: { mode: "explicit" },

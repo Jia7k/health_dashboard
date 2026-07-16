@@ -12,6 +12,7 @@ import { spawn } from "node:child_process";
 import {
   MEAL_ESTIMATE_SCHEMA_VERSION,
   mealEstimateJsonSchema,
+  mealEstimateOpenAIJsonSchema,
   recalculateMealTotals,
   validateMealEstimate
 } from "../meal-proxy/lib/meal-schema.mjs";
@@ -89,6 +90,29 @@ test("exports schema version 1 and a closed JSON Schema", () => {
   assert.equal(mealEstimateJsonSchema.additionalProperties, false);
   assert.equal(mealEstimateJsonSchema.properties.totals.additionalProperties, false);
   assert.equal(mealEstimateJsonSchema.properties.items.items.additionalProperties, false);
+});
+
+test("exports a separate OpenAI schema without unsupported keywords", () => {
+  const forbidden = new Set(["$id", "minLength", "maxLength", "uniqueItems"]);
+  const visit = (value) => {
+    if (Array.isArray(value)) {
+      value.forEach(visit);
+      return;
+    }
+    if (value === null || typeof value !== "object") return;
+    for (const [key, child] of Object.entries(value)) {
+      assert.equal(forbidden.has(key), false, `unsupported OpenAI schema keyword: ${key}`);
+      visit(child);
+    }
+  };
+
+  assert.notStrictEqual(mealEstimateOpenAIJsonSchema, mealEstimateJsonSchema);
+  assert.equal(mealEstimateOpenAIJsonSchema.additionalProperties, false);
+  assert.deepEqual(
+    mealEstimateOpenAIJsonSchema.required,
+    mealEstimateJsonSchema.required
+  );
+  visit(mealEstimateOpenAIJsonSchema);
 });
 
 test("accepts the valid estimate and preserves its request identity", () => {

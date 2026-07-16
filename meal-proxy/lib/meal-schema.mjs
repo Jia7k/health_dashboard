@@ -136,6 +136,31 @@ export const mealEstimateJsonSchema = {
   }
 };
 
+const OPENAI_UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
+  "$id",
+  "minLength",
+  "maxLength",
+  "uniqueItems"
+]);
+
+export const mealEstimateOpenAIJsonSchema = stripUnsupportedOpenAIKeywords(
+  mealEstimateJsonSchema
+);
+
+function stripUnsupportedOpenAIKeywords(value) {
+  if (Array.isArray(value)) {
+    return value.map(stripUnsupportedOpenAIKeywords);
+  }
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => !OPENAI_UNSUPPORTED_SCHEMA_KEYWORDS.has(key))
+      .map(([key, child]) => [key, stripUnsupportedOpenAIKeywords(child)])
+  );
+}
+
 const ajv = new Ajv({ allErrors: true, strict: true });
 const validateSchema = ajv.compile(mealEstimateJsonSchema);
 

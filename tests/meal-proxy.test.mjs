@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { tokenDigest } from "../meal-proxy/lib/auth.mjs";
 import { createMealEstimateHandler } from "../meal-proxy/lib/handler.mjs";
 import { createOpenAIMealAnalyzer } from "../meal-proxy/lib/openai-client.mjs";
-import { mealEstimateJsonSchema } from "../meal-proxy/lib/meal-schema.mjs";
+import { mealEstimateOpenAIJsonSchema } from "../meal-proxy/lib/meal-schema.mjs";
 import { MAX_IMAGE_BYTES } from "../meal-proxy/lib/multipart.mjs";
 import vercelMealEstimateHandler, {
   createMealEstimateApiHandler
@@ -717,7 +717,7 @@ test("OpenAI sends the exact stateless structured vision request", async () => {
       type: "json_schema",
       name: "meal_estimate",
       strict: true,
-      schema: mealEstimateJsonSchema
+      schema: mealEstimateOpenAIJsonSchema
     }
   });
   assert.deepEqual(requestBody.input, [{
