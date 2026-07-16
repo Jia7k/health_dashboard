@@ -250,4 +250,3 @@ plutil -lint \
 ```
 
 Expected: no whitespace errors and all three files report `OK`.
-
