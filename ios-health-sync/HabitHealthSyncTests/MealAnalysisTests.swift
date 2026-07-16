@@ -1902,6 +1902,42 @@ final class MealAnalysisTests: XCTestCase {
     }
 
     @MainActor
+    func testPendingDraftRoundTripCanonicalizesItemSumOverrideAtBothTrustBoundaries() throws {
+        let container = try AppModelContainer.makeInMemory()
+        let store = SwiftDataPendingMealDraftStore(container: container)
+        var draft = try pendingDraft(state: .needsReview)
+        let itemSum = try XCTUnwrap(draft.estimate).nutrition
+        draft.nutritionOverride = itemSum
+
+        try store.save(draft)
+
+        let entity = try XCTUnwrap(
+            container.mainContext.fetch(FetchDescriptor<PendingMealDraftEntity>()).first
+        )
+        var persistedJSON = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: try XCTUnwrap(entity.estimateData))
+                as? [String: Any]
+        )
+        XCTAssertNil(persistedJSON["nutritionOverride"])
+        XCTAssertNil(try store.load()?.nutritionOverride)
+
+        persistedJSON["nutritionOverride"] = try JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(itemSum)
+        )
+        entity.estimateData = try JSONSerialization.data(
+            withJSONObject: persistedJSON,
+            options: [.sortedKeys]
+        )
+        try container.mainContext.save()
+
+        let restored = try XCTUnwrap(
+            SwiftDataPendingMealDraftStore(container: container).load()
+        )
+        XCTAssertNil(restored.nutritionOverride)
+        XCTAssertEqual(restored.estimate?.nutrition, itemSum)
+    }
+
+    @MainActor
     func testPendingDraftLoadsLegacyRawEstimateWithNoOverride() throws {
         let container = try AppModelContainer.makeInMemory()
         let store = SwiftDataPendingMealDraftStore(container: container)

@@ -344,16 +344,37 @@ final class MealCaptureSmokeTests: XCTestCase {
     }
 
     func testMealLevelEditorPrefillsAndSavesAllSevenNutritionValuesAndNote() {
-        let app = launchFixture(resetAIState: true)
-        openFixtureReview(in: app)
+        let app = launchPendingReviewFixture()
+        openPendingReview(in: app)
         app.buttons["mealReview.editValues"].tap()
 
         XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.textFields["mealNutritionEditor.mealName"].value as? String, "Chicken rice")
+        XCTAssertEqual(app.textViews["mealNutritionEditor.note"].value as? String, "Less rice")
         XCTAssertEqual(app.textFields["mealNutritionEditor.caloriesBest"].value as? String, "500")
         XCTAssertEqual(app.textFields["mealNutritionEditor.caloriesLower"].value as? String, "400")
         XCTAssertEqual(app.textFields["mealNutritionEditor.caloriesUpper"].value as? String, "600")
+        let timestamp = app.datePickers["mealNutritionEditor.timestamp"]
+        XCTAssertTrue(timestamp.waitForExistence(timeout: 3))
+        let timestampButtons = timestamp.buttons.allElementsBoundByIndex
+        guard timestampButtons.count >= 3 else {
+            XCTFail("Expected DatePicker wrapper, date, and time buttons")
+            return
+        }
+        let dateLabel = timestampButtons[timestampButtons.count - 2].label
+        for component in ["Jul", "13", "2026"] {
+            XCTAssertTrue(dateLabel.contains(component), dateLabel)
+        }
+        let timeLabel = timestampButtons[timestampButtons.count - 1].label
+        XCTAssertTrue(timeLabel.contains("12:30"), timeLabel)
+        assertValue("25.0", in: app.textFields["mealNutritionEditor.protein"], app: app)
+        assertValue("65.0", in: app.textFields["mealNutritionEditor.carbs"], app: app)
+        assertValue("13.0", in: app.textFields["mealNutritionEditor.fat"], app: app)
+        assertValue("6.0", in: app.textFields["mealNutritionEditor.fibre"], app: app)
 
-        replaceText(in: app.textViews["mealNutritionEditor.note"], with: "Extra sauce", app: app)
+        let note = app.textViews["mealNutritionEditor.note"]
+        note.scrollBackToVisible(in: app)
+        replaceText(in: note, with: "Extra sauce", app: app)
         replaceText(in: app.textFields["mealNutritionEditor.caloriesLower"], with: "500", app: app)
         replaceText(in: app.textFields["mealNutritionEditor.caloriesBest"], with: "620", app: app)
         replaceText(in: app.textFields["mealNutritionEditor.caloriesUpper"], with: "760", app: app)
@@ -591,16 +612,29 @@ final class MealCaptureSmokeTests: XCTestCase {
         assertValue("8.0", in: app.textFields["mealNutritionEditor.fibre"], app: app)
     }
 
-    func testEditorBackgroundAutosavesAllValuesBeforeReopen() {
-        let app = launchPendingReviewFixture()
-        let pending = app.buttons["Meal draft waiting for review"]
-        pending.scrollToVisible(in: app)
-        pending.tap()
+    func testEditorBackgroundAutosaveRecordsExactWriteBeforeAnyLaterSave() {
+        let app = launchPendingReviewFixture(extraArguments: ["-FixturePendingDraftRecording"])
+        openPendingReview(in: app)
+        assertPendingDraftRecording(
+            in: app,
+            saveCount: 0,
+            mealName: "Chicken rice",
+            timestamp: "2026-07-13T04:30:00Z",
+            note: "Less rice",
+            caloriesLower: "400",
+            caloriesBest: "500",
+            caloriesUpper: "600",
+            protein: "25.0",
+            carbs: "65.0",
+            fat: "13.0",
+            fibre: "6.0",
+            overrideState: "nil"
+        )
         app.buttons["mealReview.editValues"].tap()
         XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
 
         replaceText(in: app.textFields["mealNutritionEditor.mealName"], with: "Background saved meal", app: app)
-        let expectedTimestampValue = changeEditorTime(in: app)
+        _ = changeEditorTime(in: app)
         replaceText(in: app.textViews["mealNutritionEditor.note"], with: "Background note", app: app)
         replaceText(in: app.textFields["mealNutritionEditor.caloriesLower"], with: "500", app: app)
         replaceText(in: app.textFields["mealNutritionEditor.caloriesBest"], with: "620", app: app)
@@ -610,44 +644,69 @@ final class MealCaptureSmokeTests: XCTestCase {
         replaceText(in: app.textFields["mealNutritionEditor.fat"], with: "18", app: app)
         replaceText(in: app.textFields["mealNutritionEditor.fibre"], with: "8", app: app)
 
-        XCUIDevice.shared.press(.home)
-        let backgrounded = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in
-                app.state == .runningBackground || app.state == .runningBackgroundSuspended
-            },
-            object: app
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [backgrounded], timeout: 5), .completed)
-        app.activate()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+        backgroundAndActivate(app)
         XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
-
         app.navigationBars["Edit Meal Values"].buttons["Cancel"].tap()
         XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 3))
-        app.navigationBars["Review Estimate"].buttons["Cancel"].tap()
-        app.buttons["Keep Draft"].tap()
-        XCTAssertFalse(app.navigationBars["Review Estimate"].waitForExistence(timeout: 2))
 
-        let restored = app.buttons["Meal draft waiting for review"]
-        restored.scrollToVisible(in: app)
-        restored.tap()
-        XCTAssertEqual(app.staticTexts["mealReview.summary.calories"].label, "620 kcal estimated")
+        assertPendingDraftRecording(
+            in: app,
+            saveCount: 1,
+            mealName: "Background saved meal",
+            timestamp: "2026-07-13T05:45:00Z",
+            note: "Background note",
+            caloriesLower: "500",
+            caloriesBest: "620",
+            caloriesUpper: "760",
+            protein: "31.0",
+            carbs: "72.0",
+            fat: "18.0",
+            fibre: "8.0",
+            overrideState: "present"
+        )
+    }
+
+    func testInvalidEditorBackgroundDoesNotWriteOrMutatePersistedDraft() {
+        let app = launchPendingReviewFixture(extraArguments: ["-FixturePendingDraftRecording"])
+        openPendingReview(in: app)
         app.buttons["mealReview.editValues"].tap()
         XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
-        assertValue("Background saved meal", in: app.textFields["mealNutritionEditor.mealName"], app: app)
-        assertTimestamp(
-            expectedTimestampValue,
-            in: app.datePickers["mealNutritionEditor.timestamp"],
-            app: app
+        replaceText(in: app.textFields["mealNutritionEditor.caloriesLower"], with: "700", app: app)
+        replaceText(in: app.textFields["mealNutritionEditor.caloriesBest"], with: "600", app: app)
+
+        backgroundAndActivate(app)
+        app.navigationBars["Edit Meal Values"].buttons["Cancel"].tap()
+        XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 3))
+        assertPendingDraftRecording(
+            in: app,
+            saveCount: 0,
+            mealName: "Chicken rice",
+            timestamp: "2026-07-13T04:30:00Z",
+            note: "Less rice",
+            caloriesLower: "400",
+            caloriesBest: "500",
+            caloriesUpper: "600",
+            protein: "25.0",
+            carbs: "65.0",
+            fat: "13.0",
+            fibre: "6.0",
+            overrideState: "nil"
         )
-        assertValue("Background note", in: app.textViews["mealNutritionEditor.note"], app: app)
-        assertValue("500", in: app.textFields["mealNutritionEditor.caloriesLower"], app: app)
-        assertValue("620", in: app.textFields["mealNutritionEditor.caloriesBest"], app: app)
-        assertValue("760", in: app.textFields["mealNutritionEditor.caloriesUpper"], app: app)
-        assertValue("31.0", in: app.textFields["mealNutritionEditor.protein"], app: app)
-        assertValue("72.0", in: app.textFields["mealNutritionEditor.carbs"], app: app)
-        assertValue("18.0", in: app.textFields["mealNutritionEditor.fat"], app: app)
-        assertValue("8.0", in: app.textFields["mealNutritionEditor.fibre"], app: app)
+    }
+
+    func testFailedEditorBackgroundAutosaveRevealsErrorOnForegroundInsideEditor() {
+        let app = launchPendingReviewFixture(extraArguments: ["-FixturePendingDraftSaveFailure"])
+        openPendingReview(in: app)
+        app.buttons["mealReview.editValues"].tap()
+        XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
+
+        backgroundAndActivate(app)
+
+        XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
+        let error = app.staticTexts["mealNutritionEditor.autosave.error"]
+        XCTAssertTrue(error.waitForExistence(timeout: 3))
+        XCTAssertTrue(error.isHittable)
+        XCTAssertEqual(error.label, "Meal draft changes could not be saved. Try again.")
     }
 
     func testFailedKeepAndDiscardStayVisibleWithCuratedStorageError() {
@@ -786,13 +845,13 @@ final class MealCaptureSmokeTests: XCTestCase {
         return app
     }
 
-    private func launchPendingReviewFixture() -> XCUIApplication {
+    private func launchPendingReviewFixture(extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = fixtureArguments(resetAIState: true) + [
             "-FixturePendingMealDraft",
             "-AppleLanguages", "(en)",
             "-AppleLocale", "en_US"
-        ]
+        ] + extraArguments
         app.launchEnvironment["TZ"] = "Asia/Singapore"
         app.launch()
         return app
@@ -843,6 +902,68 @@ final class MealCaptureSmokeTests: XCTestCase {
         analyze.scrollToVisible(in: app)
         analyze.tap()
         XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 5))
+    }
+
+    private func openPendingReview(in app: XCUIApplication) {
+        let pending = app.buttons["today.pendingMealDraft"]
+        pending.scrollToVisible(in: app)
+        XCTAssertTrue(pending.waitForExistence(timeout: 3))
+        pending.tap()
+        XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 3))
+    }
+
+    private func backgroundAndActivate(_ app: XCUIApplication) {
+        XCUIDevice.shared.press(.home)
+        let backgrounded = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                app.state == .runningBackground || app.state == .runningBackgroundSuspended
+            },
+            object: app
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [backgrounded], timeout: 5), .completed)
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+    }
+
+    private func assertPendingDraftRecording(
+        in app: XCUIApplication,
+        saveCount: Int,
+        mealName: String,
+        timestamp: String,
+        note: String,
+        caloriesLower: String,
+        caloriesBest: String,
+        caloriesUpper: String,
+        protein: String,
+        carbs: String,
+        fat: String,
+        fibre: String,
+        overrideState: String
+    ) {
+        let saveCounter = app.staticTexts["fixture.pendingDraft.saveCount"]
+        guard saveCounter.waitForExistence(timeout: 3) else {
+            XCTFail("fixture.pendingDraft.saveCount")
+            return
+        }
+        let values = [
+            "fixture.pendingDraft.saveCount": String(saveCount),
+            "fixture.pendingDraft.mealName": mealName,
+            "fixture.pendingDraft.timestamp": timestamp,
+            "fixture.pendingDraft.note": note,
+            "fixture.pendingDraft.caloriesLower": caloriesLower,
+            "fixture.pendingDraft.caloriesBest": caloriesBest,
+            "fixture.pendingDraft.caloriesUpper": caloriesUpper,
+            "fixture.pendingDraft.protein": protein,
+            "fixture.pendingDraft.carbs": carbs,
+            "fixture.pendingDraft.fat": fat,
+            "fixture.pendingDraft.fibre": fibre,
+            "fixture.pendingDraft.override": overrideState
+        ]
+        for (identifier, expected) in values {
+            let value = app.staticTexts[identifier]
+            XCTAssertTrue(value.exists, identifier)
+            XCTAssertEqual(value.label, expected, identifier)
+        }
     }
 
     private func enter(_ text: String, in field: XCUIElement, app: XCUIApplication) {

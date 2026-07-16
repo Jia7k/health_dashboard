@@ -10,6 +10,7 @@ struct MealReviewView: View {
     let onClose: () -> Void
     let onManualEntry: () -> Void
     let onRetry: (() -> Void)?
+    let fixturePendingDraftRecorder: FixturePendingDraftSaveRecorder?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
@@ -23,6 +24,7 @@ struct MealReviewView: View {
     @State private var showsCloseOptions = false
     @State private var reviewScrollTarget: String?
     @State private var pendingItemsScrollAfterEditorDismiss = false
+    @State private var pendingConfirmationErrorPresentation = false
     @AccessibilityFocusState private var summaryFocused: Bool
 
     init(
@@ -33,7 +35,8 @@ struct MealReviewView: View {
         onDiscardDraft: @escaping () async -> String?,
         onClose: @escaping () -> Void,
         onManualEntry: @escaping () -> Void,
-        onRetry: (() -> Void)? = nil
+        onRetry: (() -> Void)? = nil,
+        fixturePendingDraftRecorder: FixturePendingDraftSaveRecorder? = nil
     ) {
         self.draft = draft
         self.externalError = externalError
@@ -43,6 +46,7 @@ struct MealReviewView: View {
         self.onClose = onClose
         self.onManualEntry = onManualEntry
         self.onRetry = onRetry
+        self.fixturePendingDraftRecorder = fixturePendingDraftRecorder
         let estimate = draft.estimate ?? Self.emptyEstimate(requestID: draft.requestId)
         _review = State(initialValue: ReviewedMealEstimate(
             estimate: estimate,
@@ -69,9 +73,7 @@ struct MealReviewView: View {
                 .background(Color(uiColor: .systemBackground))
                 .onChange(of: reviewScrollTarget) { _, target in
                     guard let target else { return }
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        proxy.scrollTo(target, anchor: .top)
-                    }
+                    proxy.scrollTo(target, anchor: .top)
                     reviewScrollTarget = nil
                 }
             }
@@ -112,9 +114,7 @@ struct MealReviewView: View {
                 },
                 onAutosave: { updatedReview, updatedTimestamp, updatedNote in
                     applyEditorOutput(updatedReview, updatedTimestamp, updatedNote)
-                    let error = onSaveDraft(updatedReview, updatedTimestamp, updatedNote)
-                    confirmationError = error
-                    return error
+                    return onSaveDraft(updatedReview, updatedTimestamp, updatedNote)
                 },
                 onCancel: {
                     editingNutrition = false
@@ -155,13 +155,30 @@ struct MealReviewView: View {
             DispatchQueue.main.async { summaryFocused = true }
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .background, !editingNutrition else { return }
-            saveReviewDraft()
+            if phase == .background, !editingNutrition {
+                saveReviewDraft()
+            }
+            if phase == .active,
+               pendingConfirmationErrorPresentation,
+               let message = confirmationError,
+               !editingNutrition {
+                pendingConfirmationErrorPresentation = false
+                DispatchQueue.main.async {
+                    presentConfirmationError(message)
+                }
+            }
         }
         .onChange(of: confirmationError) { _, message in
-            guard let message else { return }
-            UIAccessibility.post(notification: .announcement, argument: message)
-            reviewScrollTarget = "mealReview.error.anchor"
+            guard let message else {
+                pendingConfirmationErrorPresentation = false
+                return
+            }
+            guard scenePhase == .active, !editingNutrition else {
+                pendingConfirmationErrorPresentation = true
+                return
+            }
+            pendingConfirmationErrorPresentation = false
+            presentConfirmationError(message)
         }
         .confirmationDialog(
             "Close meal review?",
@@ -186,6 +203,11 @@ struct MealReviewView: View {
             Text("Keeping the draft preserves the sanitized photo for later review.")
         }
         .interactiveDismissDisabled()
+        .overlay(alignment: .topLeading) {
+            if let fixturePendingDraftRecorder {
+                FixturePendingDraftRecordingProbe(recorder: fixturePendingDraftRecorder)
+            }
+        }
     }
 
     private var photoSummaryBand: some View {
@@ -676,6 +698,11 @@ struct MealReviewView: View {
         }
     }
 
+    private func presentConfirmationError(_ message: String) {
+        reviewScrollTarget = "mealReview.error.anchor"
+        UIAccessibility.post(notification: .announcement, argument: message)
+    }
+
     private func macro(_ value: Double) -> String {
         value.formatted(.number.precision(.fractionLength(0...1)))
     }
@@ -701,6 +728,56 @@ struct MealReviewView: View {
             clarification: nil,
             warnings: []
         )
+    }
+}
+
+private struct FixturePendingDraftRecordingProbe: View {
+    @ObservedObject var recorder: FixturePendingDraftSaveRecorder
+
+    private var draft: PendingMealDraft? { recorder.persistedDraft }
+    private var nutrition: NutritionValues? {
+        draft?.nutritionOverride ?? draft?.estimate?.nutrition
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            value(String(recorder.saveCount), identifier: "fixture.pendingDraft.saveCount")
+            value(draft?.estimate?.mealName ?? "nil", identifier: "fixture.pendingDraft.mealName")
+            value(timestamp(draft?.mealTimestamp), identifier: "fixture.pendingDraft.timestamp")
+            value(draft?.note ?? "nil", identifier: "fixture.pendingDraft.note")
+            value(integer(nutrition?.caloriesLower), identifier: "fixture.pendingDraft.caloriesLower")
+            value(integer(nutrition?.caloriesBest), identifier: "fixture.pendingDraft.caloriesBest")
+            value(integer(nutrition?.caloriesUpper), identifier: "fixture.pendingDraft.caloriesUpper")
+            value(decimal(nutrition?.proteinGrams), identifier: "fixture.pendingDraft.protein")
+            value(decimal(nutrition?.carbohydrateGrams), identifier: "fixture.pendingDraft.carbs")
+            value(decimal(nutrition?.fatGrams), identifier: "fixture.pendingDraft.fat")
+            value(decimal(nutrition?.fibreGrams), identifier: "fixture.pendingDraft.fibre")
+            value(
+                draft?.nutritionOverride == nil ? "nil" : "present",
+                identifier: "fixture.pendingDraft.override"
+            )
+        }
+        .font(.system(size: 1))
+        .opacity(0.02)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func value(_ value: String, identifier: String) -> some View {
+        Text(value).accessibilityIdentifier(identifier)
+    }
+
+    private func integer(_ value: Int?) -> String {
+        value.map { String($0) } ?? "nil"
+    }
+
+    private func decimal(_ value: Double?) -> String {
+        value.map { String($0) } ?? "nil"
+    }
+
+    private func timestamp(_ value: Date?) -> String {
+        guard let value else { return "nil" }
+        return ISO8601DateFormatter().string(from: value)
     }
 }
 

@@ -311,17 +311,18 @@ final class SwiftDataPendingMealDraftStore: PendingMealDraftStoring {
     }
 
     func save(_ draft: PendingMealDraft) throws {
+        let canonicalDraft: PendingMealDraft
         do {
-            try PendingMealDraftValidator.validate(draft)
+            canonicalDraft = try PendingMealDraftValidator.validated(draft)
         } catch {
             throw mappedValidationError(error)
         }
         let estimateData: Data?
         do {
-            if let estimate = draft.estimate {
+            if let estimate = canonicalDraft.estimate {
                 estimateData = try encoder.encode(PersistedMealReview(
                     estimate: estimate,
-                    nutritionOverride: draft.nutritionOverride
+                    nutritionOverride: canonicalDraft.nutritionOverride
                 ))
             } else {
                 estimateData = nil
@@ -333,9 +334,12 @@ final class SwiftDataPendingMealDraftStore: PendingMealDraftStoring {
         let entities = try context.fetch(FetchDescriptor<PendingMealDraftEntity>())
         guard entities.count <= 1 else { throw PendingMealDraftStoreError.multipleDrafts }
         if let entity = entities.first {
-            entity.update(draft: draft, estimateData: estimateData)
+            entity.update(draft: canonicalDraft, estimateData: estimateData)
         } else {
-            context.insert(PendingMealDraftEntity(draft: draft, estimateData: estimateData))
+            context.insert(PendingMealDraftEntity(
+                draft: canonicalDraft,
+                estimateData: estimateData
+            ))
         }
         try saveContext()
     }
@@ -380,8 +384,7 @@ final class SwiftDataPendingMealDraftStore: PendingMealDraftStoring {
             updatedAt: entity.updatedAt
         )
         do {
-            try PendingMealDraftValidator.validate(draft)
-            return draft
+            return try PendingMealDraftValidator.validated(draft)
         } catch {
             throw mappedValidationError(error)
         }

@@ -2,6 +2,8 @@ import SwiftUI
 import UIKit
 
 struct MealNutritionReviewEditor: View {
+    private static let autosaveErrorAnchor = "mealNutritionEditor.autosave.error.anchor"
+
     let onSave: (ReviewedMealEstimate, Date, String?) -> Void
     let onReviewItems: (ReviewedMealEstimate, Date, String?) -> Void
     let onAutosave: (ReviewedMealEstimate, Date, String?) -> String?
@@ -19,6 +21,8 @@ struct MealNutritionReviewEditor: View {
     @State private var fat: String
     @State private var fibre: String
     @State private var backgroundSaveError: String?
+    @State private var pendingAutosaveErrorPresentation = false
+    @State private var autosaveErrorPresentationRequest = 0
     @FocusState private var focusedField: EditorField?
     @AccessibilityFocusState private var focusedError: EditorErrorFocus?
 
@@ -50,113 +54,120 @@ struct MealNutritionReviewEditor: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Meal") {
-                    labeledTextField(
-                        "Meal name",
-                        text: $review.estimate.mealName,
-                        identifier: "mealNutritionEditor.mealName",
-                        focus: .mealName
-                    )
-                    if let message = errors.mealName {
-                        fieldError(message, identifier: "mealNutritionEditor.mealName.error")
-                            .accessibilityFocused($focusedError, equals: .mealName)
-                    }
-                    DatePicker(
-                        "Local meal time",
-                        selection: $timestamp,
-                        displayedComponents: [.date, .hourAndMinute]
-                    )
-                    .datePickerStyle(.compact)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("mealNutritionEditor.timestamp")
-                    labeledTextEditor(
-                        "Optional note",
-                        text: $note,
-                        identifier: "mealNutritionEditor.note"
-                    )
-                    if let message = errors.note {
-                        fieldError(message, identifier: "mealNutritionEditor.note.error")
-                            .accessibilityFocused($focusedError, equals: .note)
-                    }
-                }
-
-                Section("Estimated calories") {
-                    integerField(
-                        "Lower",
-                        text: $lower,
-                        identifier: "mealNutritionEditor.caloriesLower",
-                        focus: .lower
-                    )
-                    integerField(
-                        "Best",
-                        text: $best,
-                        identifier: "mealNutritionEditor.caloriesBest",
-                        focus: .best
-                    )
-                    integerField(
-                        "Upper",
-                        text: $upper,
-                        identifier: "mealNutritionEditor.caloriesUpper",
-                        focus: .upper
-                    )
-                    if let message = errors.calories {
-                        fieldError(message, identifier: "mealNutritionEditor.calories.error")
-                            .accessibilityFocused($focusedError, equals: .calories)
-                    }
-                }
-
-                Section("Estimated macros") {
-                    decimalField(
-                        "Protein (g)",
-                        text: $protein,
-                        identifier: "mealNutritionEditor.protein",
-                        focus: .protein
-                    )
-                    decimalField(
-                        "Carbohydrates (g)",
-                        text: $carbs,
-                        identifier: "mealNutritionEditor.carbs",
-                        focus: .carbs
-                    )
-                    decimalField(
-                        "Fat (g)",
-                        text: $fat,
-                        identifier: "mealNutritionEditor.fat",
-                        focus: .fat
-                    )
-                    decimalField(
-                        "Fibre (g)",
-                        text: $fibre,
-                        identifier: "mealNutritionEditor.fibre",
-                        focus: .fibre
-                    )
-                    if let message = errors.macros {
-                        fieldError(message, identifier: "mealNutritionEditor.macros.error")
-                            .accessibilityFocused($focusedError, equals: .macros)
-                    }
-                }
-
-                Section("Detected items") {
-                    Button(
-                        "Review \(review.estimate.items.count) detected items",
-                        action: reviewItems
-                    )
-                    .frame(minHeight: 44)
-                    .disabled(!errors.isEmpty)
-                    .accessibilityIdentifier("mealNutritionEditor.items")
-                }
-
-                if let backgroundSaveError {
-                    Section {
-                        fieldError(
-                            backgroundSaveError,
-                            identifier: "mealNutritionEditor.autosave.error"
+            ScrollViewReader { proxy in
+                Form {
+                    Section("Meal") {
+                        labeledTextField(
+                            "Meal name",
+                            text: $review.estimate.mealName,
+                            identifier: "mealNutritionEditor.mealName",
+                            focus: .mealName
                         )
+                        if let message = errors.mealName {
+                            fieldError(message, identifier: "mealNutritionEditor.mealName.error")
+                                .accessibilityFocused($focusedError, equals: .mealName)
+                        }
+                        DatePicker(
+                            "Local meal time",
+                            selection: $timestamp,
+                            displayedComponents: [.date, .hourAndMinute]
+                        )
+                        .datePickerStyle(.compact)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("mealNutritionEditor.timestamp")
+                        labeledTextEditor(
+                            "Optional note",
+                            text: $note,
+                            identifier: "mealNutritionEditor.note"
+                        )
+                        if let message = errors.note {
+                            fieldError(message, identifier: "mealNutritionEditor.note.error")
+                                .accessibilityFocused($focusedError, equals: .note)
+                        }
                     }
+
+                    Section("Estimated calories") {
+                        integerField(
+                            "Lower",
+                            text: $lower,
+                            identifier: "mealNutritionEditor.caloriesLower",
+                            focus: .lower
+                        )
+                        integerField(
+                            "Best",
+                            text: $best,
+                            identifier: "mealNutritionEditor.caloriesBest",
+                            focus: .best
+                        )
+                        integerField(
+                            "Upper",
+                            text: $upper,
+                            identifier: "mealNutritionEditor.caloriesUpper",
+                            focus: .upper
+                        )
+                        if let message = errors.calories {
+                            fieldError(message, identifier: "mealNutritionEditor.calories.error")
+                                .accessibilityFocused($focusedError, equals: .calories)
+                        }
+                    }
+
+                    Section("Estimated macros") {
+                        decimalField(
+                            "Protein (g)",
+                            text: $protein,
+                            identifier: "mealNutritionEditor.protein",
+                            focus: .protein
+                        )
+                        decimalField(
+                            "Carbohydrates (g)",
+                            text: $carbs,
+                            identifier: "mealNutritionEditor.carbs",
+                            focus: .carbs
+                        )
+                        decimalField(
+                            "Fat (g)",
+                            text: $fat,
+                            identifier: "mealNutritionEditor.fat",
+                            focus: .fat
+                        )
+                        decimalField(
+                            "Fibre (g)",
+                            text: $fibre,
+                            identifier: "mealNutritionEditor.fibre",
+                            focus: .fibre
+                        )
+                        if let message = errors.macros {
+                            fieldError(message, identifier: "mealNutritionEditor.macros.error")
+                                .accessibilityFocused($focusedError, equals: .macros)
+                        }
+                    }
+
+                    Section("Detected items") {
+                        Button(
+                            "Review \(review.estimate.items.count) detected items",
+                            action: reviewItems
+                        )
+                        .frame(minHeight: 44)
+                        .disabled(!errors.isEmpty)
+                        .accessibilityIdentifier("mealNutritionEditor.items")
+                    }
+
+                    if let backgroundSaveError {
+                        Section {
+                            fieldError(
+                                backgroundSaveError,
+                                identifier: "mealNutritionEditor.autosave.error"
+                            )
+                            .accessibilityFocused($focusedError, equals: .autosave)
+                        }
+                        .id(Self.autosaveErrorAnchor)
+                    }
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: autosaveErrorPresentationRequest) { _, _ in
+                    revealAutosaveError(using: proxy)
                 }
             }
-            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Edit Meal Values")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -180,9 +191,19 @@ struct MealNutritionReviewEditor: View {
             announceFirstNewError(from: oldErrors, to: newErrors)
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .background,
-                  let output = validatedOutput() else { return }
-            backgroundSaveError = onAutosave(output.review, timestamp, output.note)
+            if phase == .background,
+               let output = validatedOutput() {
+                backgroundSaveError = onAutosave(output.review, timestamp, output.note)
+                pendingAutosaveErrorPresentation = backgroundSaveError != nil
+            }
+            if phase == .active,
+               pendingAutosaveErrorPresentation,
+               backgroundSaveError != nil {
+                pendingAutosaveErrorPresentation = false
+                DispatchQueue.main.async {
+                    autosaveErrorPresentationRequest += 1
+                }
+            }
         }
     }
 
@@ -316,6 +337,18 @@ struct MealNutritionReviewEditor: View {
         UIAccessibility.post(notification: .announcement, argument: first.message)
     }
 
+    private func revealAutosaveError(using proxy: ScrollViewProxy) {
+        guard let backgroundSaveError else { return }
+        proxy.scrollTo(Self.autosaveErrorAnchor, anchor: .center)
+        DispatchQueue.main.async {
+            focusedError = .autosave
+            UIAccessibility.post(
+                notification: .announcement,
+                argument: backgroundSaveError
+            )
+        }
+    }
+
     private func validatedOutput() -> (review: ReviewedMealEstimate, note: String?)? {
         guard errors.isEmpty,
               let lower = Int(lower),
@@ -380,6 +413,7 @@ private enum EditorErrorFocus: Hashable {
     case note
     case calories
     case macros
+    case autosave
 }
 
 private enum EditorField: Hashable {

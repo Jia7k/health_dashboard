@@ -142,6 +142,46 @@ private final class FixtureFailingPendingMealDraftStore: PendingMealDraftStoring
 }
 
 @MainActor
+final class FixturePendingDraftSaveRecorder: ObservableObject {
+    @Published private(set) var saveCount = 0
+    @Published private(set) var persistedDraft: PendingMealDraft?
+
+    init(persistedDraft: PendingMealDraft?) {
+        self.persistedDraft = persistedDraft
+    }
+
+    func recordSuccessfulSave(persistedDraft: PendingMealDraft?) {
+        saveCount += 1
+        self.persistedDraft = persistedDraft
+    }
+}
+
+@MainActor
+private final class FixtureRecordingPendingMealDraftStore: PendingMealDraftStoring {
+    private let base: any PendingMealDraftStoring
+    private let recorder: FixturePendingDraftSaveRecorder
+
+    init(
+        base: any PendingMealDraftStoring,
+        recorder: FixturePendingDraftSaveRecorder
+    ) {
+        self.base = base
+        self.recorder = recorder
+    }
+
+    func load() throws -> PendingMealDraft? { try base.load() }
+
+    func save(_ draft: PendingMealDraft) throws {
+        try base.save(draft)
+        recorder.recordSuccessfulSave(persistedDraft: try? base.load())
+    }
+
+    func delete() throws {
+        try base.delete()
+    }
+}
+
+@MainActor
 struct AppLaunchDependencies {
     let container: ModelContainer
     let health: any HealthDataProviding
@@ -156,6 +196,7 @@ struct AppLaunchDependencies {
     let consentStore: AIConsentStore
     let aiSettings: AISettingsStore
     let fixtureMealPhoto: Data?
+    let fixturePendingDraftRecorder: FixturePendingDraftSaveRecorder?
     let mealAnalyzerFactory: MealDraftWorkflow.AnalyzerFactory
 
     static func make(
@@ -222,13 +263,27 @@ struct AppLaunchDependencies {
                 }
                 let failsPendingSave = launchArguments.contains("-FixturePendingDraftSaveFailure")
                 let failsPendingDelete = launchArguments.contains("-FixturePendingDraftDeleteFailure")
-                let pendingDraftStore: any PendingMealDraftStoring = failsPendingSave || failsPendingDelete
-                    ? FixtureFailingPendingMealDraftStore(
-                        base: basePendingDraftStore,
+                let fixturePendingDraftRecorder = launchArguments.contains(
+                    "-FixturePendingDraftRecording"
+                )
+                    ? FixturePendingDraftSaveRecorder(
+                        persistedDraft: try basePendingDraftStore.load()
+                    )
+                    : nil
+                var pendingDraftStore: any PendingMealDraftStoring = basePendingDraftStore
+                if let fixturePendingDraftRecorder {
+                    pendingDraftStore = FixtureRecordingPendingMealDraftStore(
+                        base: pendingDraftStore,
+                        recorder: fixturePendingDraftRecorder
+                    )
+                }
+                if failsPendingSave || failsPendingDelete {
+                    pendingDraftStore = FixtureFailingPendingMealDraftStore(
+                        base: pendingDraftStore,
                         failsSave: failsPendingSave,
                         failsDelete: failsPendingDelete
                     )
-                    : basePendingDraftStore
+                }
                 let nutritionHealth = FixtureNutritionHealthProvider(mode: nutritionMode)
                 let fixtureAnalyzer: any MealAnalyzing = fixturePhotoMode
                     ? FixtureMealAnalyzer(
@@ -252,6 +307,7 @@ struct AppLaunchDependencies {
                     consentStore: aiDependencies.consent,
                     aiSettings: aiDependencies.settings,
                     fixtureMealPhoto: fixtureMealPhoto,
+                    fixturePendingDraftRecorder: fixturePendingDraftRecorder,
                     mealAnalyzerFactory: { fixtureAnalyzer }
                 )
             } catch {
@@ -283,6 +339,7 @@ struct AppLaunchDependencies {
             consentStore: aiDependencies.consent,
             aiSettings: aiDependencies.settings,
             fixtureMealPhoto: nil,
+            fixturePendingDraftRecorder: nil,
             mealAnalyzerFactory: { try aiDependencies.settings.makeAnalyzer() }
         )
     }
@@ -323,6 +380,7 @@ struct HabitHealthSyncApp: App {
     private let container: ModelContainer
     private let photoPreprocessor: any PhotoPreprocessing
     private let fixtureMealPhoto: Data?
+    private let fixturePendingDraftRecorder: FixturePendingDraftSaveRecorder?
     @StateObject private var coordinator: AppCoordinator
     @StateObject private var consentStore: AIConsentStore
     @StateObject private var aiSettings: AISettingsStore
@@ -334,6 +392,7 @@ struct HabitHealthSyncApp: App {
         container = dependencies.container
         photoPreprocessor = dependencies.photoPreprocessor
         fixtureMealPhoto = dependencies.fixtureMealPhoto
+        fixturePendingDraftRecorder = dependencies.fixturePendingDraftRecorder
         let coordinator = AppCoordinator(
             health: dependencies.health,
             store: dependencies.store,
@@ -375,7 +434,8 @@ struct HabitHealthSyncApp: App {
                 consentStore: consentStore,
                 aiSettings: aiSettings,
                 mealDraftWorkflow: mealDraftWorkflow,
-                fixtureMealPhoto: fixtureMealPhoto
+                fixtureMealPhoto: fixtureMealPhoto,
+                fixturePendingDraftRecorder: fixturePendingDraftRecorder
             )
         }
         .modelContainer(container)

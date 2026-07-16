@@ -367,6 +367,11 @@ enum PendingMealDraftValidator {
     static let maximumJPEGBytes = 2 * 1_024 * 1_024
 
     static func validate(_ draft: PendingMealDraft) throws {
+        _ = try validated(draft)
+    }
+
+    static func validated(_ draft: PendingMealDraft) throws -> PendingMealDraft {
+        var draft = draft
         let mealTime = draft.mealTimestamp.timeIntervalSinceReferenceDate
         let created = draft.createdAt.timeIntervalSinceReferenceDate
         let updated = draft.updatedAt.timeIntervalSinceReferenceDate
@@ -389,12 +394,14 @@ enum PendingMealDraftValidator {
 
         if let estimate = draft.estimate {
             do {
-                _ = try ReviewedMealEstimateValidator.validated(
+                let reviewed = try ReviewedMealEstimateValidator.validated(
                     ReviewedMealEstimate(
                         estimate: estimate,
                         nutritionOverride: draft.nutritionOverride
                     )
                 )
+                draft.estimate = reviewed.estimate
+                draft.nutritionOverride = reviewed.nutritionOverride
             } catch {
                 throw PendingMealDraftValidationError.invalidEstimate
             }
@@ -424,6 +431,7 @@ enum PendingMealDraftValidator {
                 throw PendingMealDraftValidationError.invalidPublicErrorCode
             }
         }
+        return draft
     }
 
     private static func isStructurallyValidSanitizedJPEG(_ data: Data) -> Bool {

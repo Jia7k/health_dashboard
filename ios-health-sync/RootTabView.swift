@@ -15,6 +15,7 @@ struct RootTabView: View {
     @ObservedObject var aiSettings: AISettingsStore
     @ObservedObject var mealDraftWorkflow: MealDraftWorkflow
     let fixtureMealPhoto: Data?
+    let fixturePendingDraftRecorder: FixturePendingDraftSaveRecorder?
     @Environment(\.scenePhase) private var scenePhase
     @State private var selection: AppTab = .today
     @State private var showsMealActions = false
@@ -41,7 +42,8 @@ struct RootTabView: View {
                 consent: consent,
                 analyzerFactory: { try settings.makeAnalyzer() }
             ),
-            fixtureMealPhoto: nil
+            fixtureMealPhoto: nil,
+            fixturePendingDraftRecorder: nil
         )
     }
 
@@ -51,7 +53,8 @@ struct RootTabView: View {
         consentStore: AIConsentStore,
         aiSettings: AISettingsStore,
         mealDraftWorkflow: MealDraftWorkflow,
-        fixtureMealPhoto: Data?
+        fixtureMealPhoto: Data?,
+        fixturePendingDraftRecorder: FixturePendingDraftSaveRecorder? = nil
     ) {
         _coordinator = ObservedObject(wrappedValue: coordinator)
         self.photoPreprocessor = photoPreprocessor
@@ -59,6 +62,7 @@ struct RootTabView: View {
         _aiSettings = ObservedObject(wrappedValue: aiSettings)
         _mealDraftWorkflow = ObservedObject(wrappedValue: mealDraftWorkflow)
         self.fixtureMealPhoto = fixtureMealPhoto
+        self.fixturePendingDraftRecorder = fixturePendingDraftRecorder
     }
 
     var body: some View {
@@ -199,7 +203,8 @@ struct RootTabView: View {
                     onManualEntry: {
                         showsMealReview = false
                         mealEditor = MealEditorRequest(meal: nil)
-                    }
+                    },
+                    fixturePendingDraftRecorder: fixturePendingDraftRecorder
                 )
             }
         }
