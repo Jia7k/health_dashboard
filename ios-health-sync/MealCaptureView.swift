@@ -326,6 +326,7 @@ final class MealDraftWorkflow: ObservableObject {
             note: normalizedNote,
             sanitizedJPEG: sanitizedJPEG,
             estimate: nil,
+            nutritionOverride: nil,
             state: .captured,
             lastPublicErrorCode: nil,
             createdAt: timestamp,
@@ -353,25 +354,55 @@ final class MealDraftWorkflow: ObservableObject {
     }
 
     func persistReview(
-        reviewedEstimate: MealEstimate,
-        mealTimestamp: Date
+        reviewedEstimate: ReviewedMealEstimate,
+        mealTimestamp: Date,
+        note: String?
     ) throws {
         guard var persisted = draft,
               persisted.state == .needsReview,
               persisted.estimate != nil else {
             throw MealDraftWorkflowError.draftUnavailable
         }
-        let estimate = try MealEstimateValidator.recalculated(reviewedEstimate)
-        guard estimate.requestId == persisted.requestId else {
+        let reviewed = try ReviewedMealEstimateValidator.recalculated(reviewedEstimate)
+        guard reviewed.estimate.requestId == persisted.requestId else {
             throw PendingMealDraftValidationError.invalidEstimate
         }
-        persisted.estimate = estimate
+        let normalizedNote: String?
+        if let note {
+            guard note.unicodeScalars.count <= MealCaptureNote.maximumUnicodeScalars else {
+                throw PendingMealDraftValidationError.invalidNote
+            }
+            let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            normalizedNote = trimmed.isEmpty ? nil : trimmed
+        } else {
+            normalizedNote = nil
+        }
+        persisted.estimate = reviewed.estimate
+        persisted.nutritionOverride = reviewed.nutritionOverride
         persisted.mealTimestamp = mealTimestamp
+        persisted.note = normalizedNote
         persisted.lastPublicErrorCode = nil
         persisted.updatedAt = now()
         try PendingMealDraftValidator.validate(persisted)
         try store.save(persisted)
         publish(persisted)
+    }
+
+    func persistReview(
+        reviewedEstimate: MealEstimate,
+        mealTimestamp: Date
+    ) throws {
+        guard let draft else {
+            throw MealDraftWorkflowError.draftUnavailable
+        }
+        try persistReview(
+            reviewedEstimate: ReviewedMealEstimate(
+                estimate: reviewedEstimate,
+                nutritionOverride: draft.nutritionOverride
+            ),
+            mealTimestamp: mealTimestamp,
+            note: draft.note
+        )
     }
 
     func waitForCurrentAnalysis() async {
@@ -437,6 +468,7 @@ final class MealDraftWorkflow: ObservableObject {
         }
         draft.state = .uploading
         draft.estimate = nil
+        draft.nutritionOverride = nil
         draft.lastPublicErrorCode = nil
         draft.updatedAt = now()
         try store.save(draft)
@@ -490,6 +522,7 @@ final class MealDraftWorkflow: ObservableObject {
                     throw MealAnalysisError.invalidResponse
                 }
                 draft.estimate = validatedEstimate
+                draft.nutritionOverride = nil
                 draft.state = .needsReview
                 draft.lastPublicErrorCode = nil
                 draft.updatedAt = now()
@@ -528,6 +561,7 @@ final class MealDraftWorkflow: ObservableObject {
         var failed = draft
         failed.state = .failed
         failed.estimate = nil
+        failed.nutritionOverride = nil
         failed.lastPublicErrorCode = code.rawValue
         failed.updatedAt = now()
         try store.save(failed)
@@ -542,6 +576,7 @@ final class MealDraftWorkflow: ObservableObject {
         var failed = draft
         failed.state = .failed
         failed.estimate = nil
+        failed.nutritionOverride = nil
         failed.lastPublicErrorCode = code.rawValue
         failed.updatedAt = now()
         do {
@@ -556,6 +591,7 @@ final class MealDraftWorkflow: ObservableObject {
         var retryable = draft
         retryable.state = .captured
         retryable.estimate = nil
+        retryable.nutritionOverride = nil
         retryable.lastPublicErrorCode = nil
         retryable.updatedAt = now()
         publish(retryable)

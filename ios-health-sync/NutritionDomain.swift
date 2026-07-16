@@ -49,7 +49,7 @@ struct Meal: Identifiable, Codable, Equatable, Sendable {
     var deletedAt: Date?
 }
 
-extension MealEstimate {
+extension ReviewedMealEstimate {
     func reviewedMeal(
         id: UUID,
         capturedAt: Date,
@@ -62,17 +62,17 @@ extension MealEstimate {
             id: id,
             capturedAt: capturedAt,
             mealDate: mealDate,
-            name: mealName,
+            name: estimate.mealName,
             note: note,
             source: .aiPhoto,
             status: .confirmed,
-            nutrition: nutrition,
-            confidence: confidence.rawValue,
-            assumptions: assumptions
-                + confidenceReasons.map { "Confidence reason: \($0)" }
-                + warnings.map { "Estimate warning: \($0)" },
+            nutrition: effectiveNutrition,
+            confidence: estimate.confidence.rawValue,
+            assumptions: estimate.assumptions
+                + estimate.confidenceReasons.map { "Confidence reason: \($0)" }
+                + estimate.warnings.map { "Estimate warning: \($0)" },
             clarificationAnswer: clarificationAnswer,
-            items: items.map { item in
+            items: estimate.items.map { item in
                 MealItem(
                     id: item.id,
                     name: item.name,

@@ -413,10 +413,14 @@ final class MealAnalysisTests: XCTestCase {
             validEstimateData(),
             expectedRequestId: requestId
         )
+        let reviewed = ReviewedMealEstimate(
+            estimate: estimate,
+            nutritionOverride: nil
+        )
         let capturedAt = Date(timeIntervalSince1970: 1_784_000_000)
         let mealID = UUID()
 
-        let meal = estimate.reviewedMeal(
+        let meal = reviewed.reviewedMeal(
             id: mealID,
             capturedAt: capturedAt,
             mealDate: "2026-07-10",
@@ -2114,29 +2118,55 @@ final class MealAnalysisTests: XCTestCase {
         edited.assumptions = ["Shared serving", "Shared serving"]
         edited.warnings = ["Estimate only", "Estimate only"]
         edited = try MealEstimateValidator.recalculated(edited)
+        let nutritionOverride = NutritionValues(
+            caloriesBest: 620,
+            caloriesLower: 500,
+            caloriesUpper: 760,
+            proteinGrams: 31,
+            carbohydrateGrams: 72,
+            fatGrams: 18,
+            fibreGrams: 8
+        )
         let editedTimestamp = fixedMealTime.addingTimeInterval(1_800)
 
         try workflow.persistReview(
-            reviewedEstimate: edited,
-            mealTimestamp: editedTimestamp
+            reviewedEstimate: ReviewedMealEstimate(
+                estimate: edited,
+                nutritionOverride: nutritionOverride
+            ),
+            mealTimestamp: editedTimestamp,
+            note: "  Extra sauce \n"
         )
 
         let saved = try XCTUnwrap(store.draft)
         XCTAssertEqual(saved.id, original.id)
         XCTAssertEqual(saved.requestId, original.requestId)
         XCTAssertEqual(saved.sanitizedJPEG, original.sanitizedJPEG)
-        XCTAssertEqual(saved.note, original.note)
+        XCTAssertEqual(saved.note, "Extra sauce")
         XCTAssertEqual(saved.createdAt, original.createdAt)
         XCTAssertEqual(saved.state, .needsReview)
         XCTAssertEqual(saved.estimate, edited)
+        XCTAssertEqual(saved.nutritionOverride, nutritionOverride)
         XCTAssertEqual(saved.mealTimestamp, editedTimestamp)
 
         var rejected = edited
         rejected.mealName = "Must not replace saved review"
         store.saveError = SyntheticPendingDraftStoreError.transient
         XCTAssertThrowsError(try workflow.persistReview(
-            reviewedEstimate: rejected,
-            mealTimestamp: editedTimestamp.addingTimeInterval(60)
+            reviewedEstimate: ReviewedMealEstimate(
+                estimate: rejected,
+                nutritionOverride: NutritionValues(
+                    caloriesBest: 700,
+                    caloriesLower: 600,
+                    caloriesUpper: 800,
+                    proteinGrams: 40,
+                    carbohydrateGrams: 80,
+                    fatGrams: 20,
+                    fibreGrams: 10
+                )
+            ),
+            mealTimestamp: editedTimestamp.addingTimeInterval(60),
+            note: "Must not replace saved note"
         ))
         XCTAssertEqual(workflow.draft, saved)
         XCTAssertEqual(store.draft, saved)
@@ -2150,6 +2180,42 @@ final class MealAnalysisTests: XCTestCase {
             analyzerFactory: { RecordingDraftAnalyzer(outcomes: [.success]) }
         )
         XCTAssertEqual(relaunchedWorkflow.draft, saved)
+    }
+
+    @MainActor
+    func testLegacyWorkflowReviewAdapterPreservesStoredOverrideAndNote() throws {
+        var original = try pendingDraft(state: .needsReview)
+        let nutritionOverride = NutritionValues(
+            caloriesBest: 620,
+            caloriesLower: 500,
+            caloriesUpper: 760,
+            proteinGrams: 31,
+            carbohydrateGrams: 72,
+            fatGrams: 18,
+            fibreGrams: 8
+        )
+        original.nutritionOverride = nutritionOverride
+        original.note = "Stored review note"
+        let store = MemoryPendingMealDraftStore(draft: original)
+        let workflow = MealDraftWorkflow(
+            store: store,
+            initialDraft: original,
+            consent: acceptedConsentStore(),
+            analyzerFactory: { RecordingDraftAnalyzer(outcomes: [.success]) },
+            now: { fixedNow.addingTimeInterval(90) }
+        )
+        var edited = try XCTUnwrap(original.estimate)
+        edited.mealName = "Legacy callback edit"
+
+        try workflow.persistReview(
+            reviewedEstimate: edited,
+            mealTimestamp: fixedMealTime.addingTimeInterval(900)
+        )
+
+        let saved = try XCTUnwrap(store.draft)
+        XCTAssertEqual(saved.estimate?.mealName, "Legacy callback edit")
+        XCTAssertEqual(saved.nutritionOverride, nutritionOverride)
+        XCTAssertEqual(saved.note, "Stored review note")
     }
 
     @MainActor
@@ -2371,7 +2437,18 @@ final class MealAnalysisTests: XCTestCase {
         let container = try AppModelContainer.makeInMemory()
         let saver = ToggleModelContextSaver()
         let draftStore = SwiftDataPendingMealDraftStore(container: container, saver: saver)
-        let draft = try pendingDraft(state: .needsReview)
+        var draft = try pendingDraft(state: .needsReview)
+        let nutritionOverride = NutritionValues(
+            caloriesBest: 620,
+            caloriesLower: 500,
+            caloriesUpper: 760,
+            proteinGrams: 31,
+            carbohydrateGrams: 72,
+            fatGrams: 18,
+            fibreGrams: 8
+        )
+        draft.nutritionOverride = nutritionOverride
+        draft.note = "Stored review note"
         try draftStore.save(draft)
         saver.resetCount()
         let service = MealDraftConfirmationService(
@@ -2392,20 +2469,50 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertEqual(confirmed.id, draft.id)
         XCTAssertEqual(confirmed.source, .aiPhoto)
         XCTAssertEqual(confirmed.status, .confirmed)
+        XCTAssertEqual(confirmed.nutrition, nutritionOverride)
+        XCTAssertEqual(confirmed.note, "Stored review note")
         XCTAssertNil(try draftStore.load())
         XCTAssertEqual(try SwiftDataMealStore(container: container).allMeals(), [confirmed])
 
+        var invalidRepeatEstimate = estimate
+        invalidRepeatEstimate.items[0].nutrition.caloriesBest = -1
         let repeated = try service.confirm(
             draftID: draft.id,
-            reviewedEstimate: estimate,
-            mealTimestamp: draft.mealTimestamp
+            reviewedEstimate: ReviewedMealEstimate(
+                estimate: invalidRepeatEstimate,
+                nutritionOverride: NutritionValues(
+                    caloriesBest: 0,
+                    caloriesLower: -1,
+                    caloriesUpper: 0,
+                    proteinGrams: .infinity,
+                    carbohydrateGrams: 0,
+                    fatGrams: 0,
+                    fibreGrams: 0
+                )
+            ),
+            mealTimestamp: Date(timeIntervalSinceReferenceDate: .infinity),
+            note: String(
+                repeating: "n",
+                count: MealCaptureNote.maximumUnicodeScalars + 1
+            )
         )
         XCTAssertEqual(repeated, confirmed)
         XCTAssertEqual(saver.saveCount, 1)
         XCTAssertEqual(try SwiftDataMealStore(container: container).allMeals().count, 1)
 
-        let rollbackDraft = try pendingDraft(state: .needsReview)
+        let legacyRepeated = try service.confirm(
+            draftID: draft.id,
+            reviewedEstimate: invalidRepeatEstimate,
+            mealTimestamp: Date(timeIntervalSinceReferenceDate: .infinity)
+        )
+        XCTAssertEqual(legacyRepeated, confirmed)
+        XCTAssertEqual(saver.saveCount, 1)
+
+        var rollbackDraft = try pendingDraft(state: .needsReview)
             .replacingIdentity(id: UUID(), requestId: UUID())
+        rollbackDraft.mealTimestamp = fixedMealTime.addingTimeInterval(3_600)
+        rollbackDraft.note = "Rollback must preserve this note"
+        rollbackDraft.nutritionOverride = nutritionOverride
         try draftStore.save(rollbackDraft)
         saver.shouldFail = true
         XCTAssertThrowsError(try service.confirm(
@@ -2413,8 +2520,42 @@ final class MealAnalysisTests: XCTestCase {
             reviewedEstimate: try XCTUnwrap(rollbackDraft.estimate),
             mealTimestamp: rollbackDraft.mealTimestamp
         ))
-        XCTAssertEqual(try draftStore.load()?.id, rollbackDraft.id)
+        XCTAssertEqual(try draftStore.load(), rollbackDraft)
         XCTAssertNil(try SwiftDataMealStore(container: container).meal(id: rollbackDraft.id))
+    }
+
+    @MainActor
+    func testDraftConfirmationUsesOverrideAndPreservesDetectedItems() throws {
+        let container = try AppModelContainer.makeInMemory()
+        let draftStore = SwiftDataPendingMealDraftStore(container: container)
+        let draft = try pendingDraft(state: .needsReview)
+        try draftStore.save(draft)
+        let base = try XCTUnwrap(draft.estimate)
+        let override = NutritionValues(
+            caloriesBest: 620,
+            caloriesLower: 500,
+            caloriesUpper: 760,
+            proteinGrams: 31,
+            carbohydrateGrams: 72,
+            fatGrams: 18,
+            fibreGrams: 8
+        )
+        let reviewed = ReviewedMealEstimate(
+            estimate: base,
+            nutritionOverride: override
+        )
+
+        let meal = try MealDraftConfirmationService(container: container).confirm(
+            draftID: draft.id,
+            reviewedEstimate: reviewed,
+            mealTimestamp: draft.mealTimestamp,
+            note: "Extra sauce"
+        )
+
+        XCTAssertEqual(meal.nutrition, override)
+        XCTAssertEqual(meal.note, "Extra sauce")
+        XCTAssertEqual(meal.items.map(\.nutrition), base.items.map(\.nutrition))
+        XCTAssertNil(try draftStore.load())
     }
 
     @MainActor
@@ -2429,8 +2570,20 @@ final class MealAnalysisTests: XCTestCase {
 
         XCTAssertThrowsError(try service.confirm(
             draftID: draft.id,
-            reviewedEstimate: invalid,
-            mealTimestamp: draft.mealTimestamp
+            reviewedEstimate: ReviewedMealEstimate(
+                estimate: invalid,
+                nutritionOverride: NutritionValues(
+                    caloriesBest: 620,
+                    caloriesLower: 500,
+                    caloriesUpper: 760,
+                    proteinGrams: 31,
+                    carbohydrateGrams: 72,
+                    fatGrams: 18,
+                    fibreGrams: 8
+                )
+            ),
+            mealTimestamp: draft.mealTimestamp,
+            note: "Must not persist"
         ))
         XCTAssertEqual(try draftStore.load()?.id, draft.id)
         XCTAssertTrue(try SwiftDataMealStore(container: container).allMeals().isEmpty)
@@ -2474,6 +2627,7 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertEqual(requests.map(\.mealTimestamp), [fixedMealTime, fixedMealTime])
         XCTAssertEqual(reviewed.state, .needsReview)
         XCTAssertEqual(reviewed.requestId, failed.requestId)
+        XCTAssertNil(reviewed.nutritionOverride)
     }
 
     @MainActor
@@ -2706,6 +2860,9 @@ final class MealAnalysisTests: XCTestCase {
         )
         await analyzer.waitUntilStarted()
         let draftID = try XCTUnwrap(workflow.draft?.id)
+        XCTAssertEqual(workflow.draft?.state, .uploading)
+        XCTAssertNil(workflow.draft?.nutritionOverride)
+        XCTAssertNil(store.draft?.nutritionOverride)
 
         try await workflow.keepDraftAndCancel()
 
@@ -2716,6 +2873,8 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertFalse(workflow.isAnalyzing)
         XCTAssertEqual(workflow.draft?.id, draftID)
         XCTAssertEqual(workflow.draft?.state, .captured)
+        XCTAssertNil(workflow.draft?.nutritionOverride)
+        XCTAssertNil(store.draft?.nutritionOverride)
         XCTAssertEqual(store.draft, workflow.draft)
         XCTAssertEqual(store.deleteCallCount, 0)
     }
@@ -2823,6 +2982,7 @@ private func pendingDraft(state: PendingMealDraftState) throws -> PendingMealDra
         note: "Less rice",
         sanitizedJPEG: jpegData,
         estimate: state == .needsReview ? estimate : nil,
+        nutritionOverride: nil,
         state: state,
         lastPublicErrorCode: state == .failed
             ? MealAnalysisPublicErrorCode.unavailable.rawValue
@@ -2899,6 +3059,7 @@ private extension PendingMealDraft {
             note: note,
             sanitizedJPEG: sanitizedJPEG,
             estimate: estimate,
+            nutritionOverride: nutritionOverride,
             state: state,
             lastPublicErrorCode: lastPublicErrorCode,
             createdAt: createdAt,

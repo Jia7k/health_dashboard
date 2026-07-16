@@ -469,8 +469,44 @@ final class MealDraftConfirmationService {
 
     func confirm(
         draftID: UUID,
+        reviewedEstimate: ReviewedMealEstimate,
+        mealTimestamp: Date,
+        note: String?
+    ) throws -> Meal {
+        try confirm(
+            draftID: draftID,
+            mealTimestamp: mealTimestamp
+        ) { _ in
+            (reviewedEstimate, note)
+        }
+    }
+
+    func confirm(
+        draftID: UUID,
         reviewedEstimate: MealEstimate,
         mealTimestamp: Date
+    ) throws -> Meal {
+        try confirm(
+            draftID: draftID,
+            mealTimestamp: mealTimestamp
+        ) { draft in
+            (
+                ReviewedMealEstimate(
+                    estimate: reviewedEstimate,
+                    nutritionOverride: draft.nutritionOverride
+                ),
+                draft.note
+            )
+        }
+    }
+
+    private func confirm(
+        draftID: UUID,
+        mealTimestamp: Date,
+        review: (PendingMealDraft) -> (
+            reviewedEstimate: ReviewedMealEstimate,
+            note: String?
+        )
     ) throws -> Meal {
         let mealID = draftID.uuidString
         let storedMeals = try context.fetch(FetchDescriptor<StoredMeal>())
@@ -499,17 +535,30 @@ final class MealDraftConfirmationService {
             throw MealDraftConfirmationError.invalidMealTimestamp
         }
 
-        let estimate = try MealEstimateValidator.recalculated(reviewedEstimate)
-        guard estimate.requestId == draft.requestId else {
+        let input = review(draft)
+        let reviewed = try ReviewedMealEstimateValidator.recalculated(
+            input.reviewedEstimate
+        )
+        guard reviewed.estimate.requestId == draft.requestId else {
             throw PendingMealDraftStoreError.invalidEstimate
         }
+        let normalizedNote: String?
+        if let note = input.note {
+            guard note.unicodeScalars.count <= MealCaptureNote.maximumUnicodeScalars else {
+                throw PendingMealDraftStoreError.invalidNote
+            }
+            let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            normalizedNote = trimmed.isEmpty ? nil : trimmed
+        } else {
+            normalizedNote = nil
+        }
         let confirmedAt = now()
-        let meal = estimate.reviewedMeal(
+        let meal = reviewed.reviewedMeal(
             id: draft.id,
             capturedAt: mealTimestamp,
             mealDate: Self.localDate(mealTimestamp, timeZone: timeZone()),
-            note: draft.note,
-            clarificationAnswer: estimate.clarification?.selectedAnswer,
+            note: normalizedNote,
+            clarificationAnswer: reviewed.estimate.clarification?.selectedAnswer,
             updatedAt: confirmedAt
         )
         try meal.validate()

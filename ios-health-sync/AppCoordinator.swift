@@ -221,19 +221,50 @@ final class AppCoordinator: ObservableObject {
 
     @discardableResult
     func confirmMealDraft(
+        reviewedEstimate: ReviewedMealEstimate,
+        mealTimestamp: Date,
+        note: String?
+    ) throws -> Meal {
+        try confirmPendingMealDraft { draft, confirmation in
+            try confirmation.confirm(
+                draftID: draft.id,
+                reviewedEstimate: reviewedEstimate,
+                mealTimestamp: mealTimestamp,
+                note: note
+            )
+        }
+    }
+
+    @discardableResult
+    func confirmMealDraft(
         reviewedEstimate: MealEstimate,
         mealTimestamp: Date
+    ) throws -> Meal {
+        try confirmPendingMealDraft { draft, confirmation in
+            try confirmation.confirm(
+                draftID: draft.id,
+                reviewedEstimate: ReviewedMealEstimate(
+                    estimate: reviewedEstimate,
+                    nutritionOverride: draft.nutritionOverride
+                ),
+                mealTimestamp: mealTimestamp,
+                note: draft.note
+            )
+        }
+    }
+
+    private func confirmPendingMealDraft(
+        _ confirm: (
+            PendingMealDraft,
+            MealDraftConfirmationService
+        ) throws -> Meal
     ) throws -> Meal {
         guard let draft = pendingMealDraft,
               let mealDraftConfirmation,
               reconciler != nil else {
             throw NutritionCoordinatorError.dependenciesUnavailable
         }
-        let meal = try mealDraftConfirmation.confirm(
-            draftID: draft.id,
-            reviewedEstimate: reviewedEstimate,
-            mealTimestamp: mealTimestamp
-        )
+        let meal = try confirm(draft, mealDraftConfirmation)
         pendingMealDraft = nil
         invalidateNutritionRead()
         reloadLocalNutrition()

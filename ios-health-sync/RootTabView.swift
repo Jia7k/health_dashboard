@@ -267,11 +267,16 @@ struct RootTabView: View {
         DispatchQueue.main.async { showsMealReview = true }
     }
 
-    private func persistMealReview(_ estimate: MealEstimate, timestamp: Date) -> String? {
+    private func persistMealReview(
+        _ reviewedEstimate: ReviewedMealEstimate,
+        timestamp: Date,
+        note: String?
+    ) -> String? {
         do {
             try mealDraftWorkflow.persistReview(
-                reviewedEstimate: estimate,
-                mealTimestamp: timestamp
+                reviewedEstimate: reviewedEstimate,
+                mealTimestamp: timestamp,
+                note: note
             )
             return nil
         } catch {
@@ -279,11 +284,30 @@ struct RootTabView: View {
         }
     }
 
-    private func confirmMealDraft(_ estimate: MealEstimate, timestamp: Date) -> String? {
+    private func persistMealReview(_ estimate: MealEstimate, timestamp: Date) -> String? {
+        guard let draft = mealDraftWorkflow.draft else {
+            return MealDraftPublicMessage.storageFailure
+        }
+        return persistMealReview(
+            ReviewedMealEstimate(
+                estimate: estimate,
+                nutritionOverride: draft.nutritionOverride
+            ),
+            timestamp: timestamp,
+            note: draft.note
+        )
+    }
+
+    private func confirmMealDraft(
+        _ reviewedEstimate: ReviewedMealEstimate,
+        timestamp: Date,
+        note: String?
+    ) -> String? {
         do {
             try coordinator.confirmMealDraft(
-                reviewedEstimate: estimate,
-                mealTimestamp: timestamp
+                reviewedEstimate: reviewedEstimate,
+                mealTimestamp: timestamp,
+                note: note
             )
             mealDraftWorkflow.clearAfterConfirmation()
             showsMealReview = false
@@ -291,6 +315,20 @@ struct RootTabView: View {
         } catch {
             return MealDraftPublicMessage.confirmationFailure
         }
+    }
+
+    private func confirmMealDraft(_ estimate: MealEstimate, timestamp: Date) -> String? {
+        guard let draft = coordinator.pendingMealDraft else {
+            return MealDraftPublicMessage.confirmationFailure
+        }
+        return confirmMealDraft(
+            ReviewedMealEstimate(
+                estimate: estimate,
+                nutritionOverride: draft.nutritionOverride
+            ),
+            timestamp: timestamp,
+            note: draft.note
+        )
     }
 
     private var draftActionErrorBinding: Binding<Bool> {

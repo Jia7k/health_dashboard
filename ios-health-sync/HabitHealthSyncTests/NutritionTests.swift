@@ -2143,7 +2143,18 @@ final class NutritionTests: XCTestCase {
         let container = try AppModelContainer.makeInMemory()
         let mealStore = SwiftDataMealStore(container: container)
         let draftStore = SwiftDataPendingMealDraftStore(container: container)
-        let draft = nutritionPendingDraftFixture()
+        var draft = nutritionPendingDraftFixture()
+        let nutritionOverride = NutritionValues(
+            caloriesBest: 620,
+            caloriesLower: 500,
+            caloriesUpper: 760,
+            proteinGrams: 31,
+            carbohydrateGrams: 72,
+            fatGrams: 18,
+            fibreGrams: 8
+        )
+        draft.nutritionOverride = nutritionOverride
+        draft.note = "Extra sauce"
         try draftStore.save(draft)
         let health = RecordingNutritionHealthProvider(
             existing: [],
@@ -2171,7 +2182,9 @@ final class NutritionTests: XCTestCase {
 
         XCTAssertNil(try draftStore.load())
         XCTAssertEqual(try mealStore.meal(id: draft.id)?.status, .confirmed)
-        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesBest, 500)
+        XCTAssertEqual(confirmed.nutrition, nutritionOverride)
+        XCTAssertEqual(confirmed.note, "Extra sauce")
+        XCTAssertEqual(coordinator.dailyNutrition.values, nutritionOverride)
         await waitUntilNutrition {
             (try? mealStore.meal(id: draft.id)?.status) == .healthKitFailed
         }
@@ -2179,7 +2192,74 @@ final class NutritionTests: XCTestCase {
         XCTAssertEqual(try mealStore.meal(id: draft.id)?.status, .healthKitFailed)
         XCTAssertEqual(try mealStore.meal(id: draft.id)?.lastHealthKitError, "Synthetic dietary write failure")
         XCTAssertNil(try draftStore.load())
-        XCTAssertEqual(coordinator.dailyNutrition.values.caloriesBest, 500)
+        XCTAssertEqual(coordinator.dailyNutrition.values, nutritionOverride)
+    }
+
+    @MainActor
+    func testConfirmedOverrideReconcilesEffectiveNutritionSamples() async throws {
+        let container = try AppModelContainer.makeInMemory()
+        let mealStore = SwiftDataMealStore(container: container)
+        let draftStore = SwiftDataPendingMealDraftStore(container: container)
+        let draft = nutritionPendingDraftFixture()
+        try draftStore.save(draft)
+        let override = NutritionValues(
+            caloriesBest: 620,
+            caloriesLower: 500,
+            caloriesUpper: 760,
+            proteinGrams: 31,
+            carbohydrateGrams: 72,
+            fatGrams: 18,
+            fibreGrams: 8
+        )
+        let health = RecordingNutritionHealthProvider(existing: [])
+        let coordinator = AppCoordinator(
+            health: FixtureHealthRepository(),
+            store: SwiftDataAppStore(container: container),
+            cache: MemoryDashboardCache(),
+            mealStore: mealStore,
+            nutritionHealth: health,
+            reconciler: MealHealthKitReconciler(health: health, store: mealStore),
+            pendingDraftStore: draftStore,
+            mealDraftConfirmation: MealDraftConfirmationService(container: container),
+            launchArguments: [],
+            now: { Date(timeIntervalSince1970: 1_784_020_000) },
+            selectedDate: { "2026-07-14" },
+            nutritionTimeZone: { TimeZone(identifier: "Asia/Singapore")! }
+        )
+
+        let confirmed = try coordinator.confirmMealDraft(
+            reviewedEstimate: ReviewedMealEstimate(
+                estimate: try XCTUnwrap(draft.estimate),
+                nutritionOverride: override
+            ),
+            mealTimestamp: draft.mealTimestamp,
+            note: "Extra sauce"
+        )
+        await waitUntilNutrition {
+            (try? mealStore.meal(id: confirmed.id)?.lastReconciledRevision) == confirmed.revision
+        }
+
+        let samples = health.existing.filter { $0.mealID == confirmed.id }
+        let expectedNutrients = Set(DietaryNutrient.allCases)
+        XCTAssertEqual(health.saveCalls, 1)
+        XCTAssertEqual(samples.count, expectedNutrients.count)
+        XCTAssertEqual(Set(samples.map(\.nutrient)), expectedNutrients)
+        for nutrient in expectedNutrients {
+            XCTAssertEqual(
+                samples.filter { $0.nutrient == nutrient }.count,
+                1,
+                "Expected exactly one \(nutrient.rawValue) sample"
+            )
+        }
+        let values: [DietaryNutrient: Double] = Dictionary(uniqueKeysWithValues: samples.map {
+            ($0.nutrient, $0.value)
+        })
+        XCTAssertEqual(values.count, 5)
+        XCTAssertEqual(values[.energy], 620)
+        XCTAssertEqual(values[.protein], 31)
+        XCTAssertEqual(values[.carbohydrate], 72)
+        XCTAssertEqual(values[.fat], 18)
+        XCTAssertEqual(values[.fibre], 8)
     }
 }
 
@@ -2828,6 +2908,7 @@ private func nutritionPendingDraftFixture() -> PendingMealDraft {
         note: "Less rice",
         sanitizedJPEG: nutritionPendingDraftJPEG,
         estimate: estimate,
+        nutritionOverride: nil,
         state: .needsReview,
         lastPublicErrorCode: nil,
         createdAt: Date(timeIntervalSince1970: 1_783_999_900),

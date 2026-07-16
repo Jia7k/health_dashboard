@@ -99,6 +99,7 @@ private actor FixtureMealAnalyzer: MealAnalyzing {
             note: "Less rice",
             sanitizedJPEG: jpeg,
             estimate: state == .needsReview ? estimate(requestID: requestID) : nil,
+            nutritionOverride: nil,
             state: state,
             lastPublicErrorCode: state == .failed
                 ? MealAnalysisPublicErrorCode.unavailable.rawValue
