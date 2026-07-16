@@ -75,6 +75,10 @@ final class MealPhotoPreparation: ObservableObject {
         self.preprocessor = preprocessor
     }
 
+    var isReadyForAnalysis: Bool {
+        photo != nil && !isProcessing
+    }
+
     func prepare(
         _ originalData: Data,
         preservesCurrentPhoto: Bool = false,
@@ -626,9 +630,31 @@ private struct BoundedMealPhotoTransfer: Transferable {
     }
 }
 
-private enum MealDraftExitDestination {
+enum MealDraftExitDestination: Equatable {
     case close
     case manualEntry
+}
+
+struct MealPreparedPhotoExitIntent {
+    private(set) var destination: MealDraftExitDestination?
+
+    var isPresented: Bool {
+        get { destination != nil }
+        set {
+            if !newValue {
+                destination = nil
+            }
+        }
+    }
+
+    mutating func request(_ destination: MealDraftExitDestination) {
+        self.destination = destination
+    }
+
+    mutating func consumeDestination() -> MealDraftExitDestination? {
+        defer { destination = nil }
+        return destination
+    }
 }
 
 struct MealCaptureView: View {
@@ -659,6 +685,7 @@ struct MealCaptureView: View {
     @State private var showsCameraAccessRecovery = false
     @State private var showsCameraUnavailable = false
     @State private var draftExitDestination: MealDraftExitDestination?
+    @State private var preparedPhotoExitIntent = MealPreparedPhotoExitIntent()
 
     init(
         initialSource: MealPhotoSourceChoice,
@@ -820,14 +847,13 @@ struct MealCaptureView: View {
             titleVisibility: .visible
         ) {
             Button(role: .destructive) {
-                preparation.cancelAndClear()
-                completeDraftExit()
+                completePreparedPhotoExit()
             } label: {
                 Text("Discard Photo")
             }
             .accessibilityIdentifier("mealCapture.discardPreparedPhoto")
             Button("Keep Editing") {
-                cancelDraftExit()
+                cancelPreparedPhotoExit()
             }
         } message: {
             Text("The sanitized photo has not been analyzed or logged.")
@@ -842,6 +868,9 @@ struct MealCaptureView: View {
             guard let item else { return }
             load(item)
         }
+        .onChange(of: showsPreparedPhotoCloseOptions) { _, isPresented in
+            preparedPhotoExitIntent.isPresented = isPresented
+        }
         .onChange(of: workflow.draft?.state) { _, state in
             guard let state else { return }
             switch state {
@@ -851,7 +880,9 @@ struct MealCaptureView: View {
                 announce(publicErrorTitle(workflow.draft?.lastPublicErrorCode))
             case .needsReview:
                 announce("Meal estimate ready for review")
-                if draftExitDestination == nil { onNeedsReview() }
+                if draftExitDestination == nil, !preparedPhotoExitIntent.isPresented {
+                    onNeedsReview()
+                }
             case .captured:
                 break
             }
@@ -1018,7 +1049,7 @@ struct MealCaptureView: View {
         VStack(alignment: .leading, spacing: 10) {
             if let draft = workflow.draft {
                 draftStatus(draft)
-            } else if preparation.photo != nil {
+            } else if preparation.isReadyForAnalysis {
                 if consent.hasCurrentConsent {
                     Label("Photo ready for analysis", systemImage: "checkmark.circle.fill")
                         .font(.headline)
@@ -1161,6 +1192,7 @@ struct MealCaptureView: View {
     }
 
     private func presentConsentIfNeeded() {
+        guard preparation.isReadyForAnalysis else { return }
         if !consent.hasCurrentConsent {
             showsConsent = true
         }
@@ -1195,11 +1227,22 @@ struct MealCaptureView: View {
             return
         }
         if preparation.photo != nil {
-            draftExitDestination = destination
+            preparedPhotoExitIntent.request(destination)
             showsPreparedPhotoCloseOptions = true
             return
         }
         completeDraftExit(destination)
+    }
+
+    private func completePreparedPhotoExit() {
+        guard let destination = preparedPhotoExitIntent.consumeDestination() else { return }
+        showsPreparedPhotoCloseOptions = false
+        completeDraftExit(destination)
+    }
+
+    private func cancelPreparedPhotoExit() {
+        preparedPhotoExitIntent.isPresented = false
+        showsPreparedPhotoCloseOptions = false
     }
 
     private func completeDraftExit(_ destination: MealDraftExitDestination? = nil) {
@@ -1282,7 +1325,7 @@ struct MealCaptureView: View {
     }
 
     private func analyzePreparedPhoto() {
-        guard let photo = preparation.photo else { return }
+        guard preparation.isReadyForAnalysis, let photo = preparation.photo else { return }
         guard note.unicodeScalars.count <= MealCaptureNote.maximumUnicodeScalars else {
             errorMessage = "The optional note is too long."
             return

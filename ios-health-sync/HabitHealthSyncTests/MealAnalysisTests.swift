@@ -1344,6 +1344,25 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertEqual(preprocessor.maximumConcurrentCalls, 1)
     }
 
+    func testPreparedPhotoExitIntentDismissalClearsPendingDestination() {
+        var intent = MealPreparedPhotoExitIntent()
+        intent.request(.close)
+        XCTAssertTrue(intent.isPresented)
+
+        intent.isPresented = false
+
+        XCTAssertFalse(intent.isPresented)
+        XCTAssertNil(intent.consumeDestination())
+    }
+
+    func testPreparedPhotoExitIntentDiscardConsumesRequestedDestinationOnce() {
+        var intent = MealPreparedPhotoExitIntent()
+        intent.request(.manualEntry)
+
+        XCTAssertEqual(intent.consumeDestination(), .manualEntry)
+        XCTAssertNil(intent.consumeDestination())
+    }
+
     @MainActor
     func testFailedPhotoReplacementKeepsPreviouslyPreparedPhoto() async throws {
         let preprocessor = SequencedPhotoPreprocessor(results: [
@@ -1366,6 +1385,55 @@ final class MealAnalysisTests: XCTestCase {
         try await waitUntil { !preparation.isProcessing }
 
         XCTAssertEqual(preparation.photo?.jpegData, Data([0x01]))
+    }
+
+    @MainActor
+    func testPreparedPhotoReadinessPausesDuringReplacementAndRestoresAfterFailureAndSuccess() async throws {
+        let originalPhoto = SanitizedMealPhoto(
+            jpegData: Data([0x01]),
+            pixelWidth: 1,
+            pixelHeight: 1,
+            mimeType: "image/jpeg"
+        )
+        let replacementPhoto = SanitizedMealPhoto(
+            jpegData: Data([0x03]),
+            pixelWidth: 1,
+            pixelHeight: 1,
+            mimeType: "image/jpeg"
+        )
+        let preprocessor = ControlledPhotoPreprocessor(results: [
+            .success(originalPhoto),
+            .failure(PhotoPreprocessingError.invalidImage),
+            .success(replacementPhoto)
+        ])
+        let preparation = MealPhotoPreparation(preprocessor: preprocessor)
+
+        preparation.prepare(Data([0x01]))
+        XCTAssertTrue(preprocessor.waitUntilStarted(at: 0))
+        preprocessor.release(at: 0)
+        try await waitUntil { preparation.photo == originalPhoto }
+        XCTAssertTrue(preparation.isReadyForAnalysis)
+
+        preparation.prepare(Data([0x02]), preservesCurrentPhoto: true)
+        XCTAssertTrue(preprocessor.waitUntilStarted(at: 1))
+        XCTAssertTrue(preparation.isProcessing)
+        XCTAssertEqual(preparation.photo, originalPhoto)
+        XCTAssertFalse(preparation.isReadyForAnalysis)
+        preprocessor.release(at: 1)
+        try await waitUntil { !preparation.isProcessing }
+        XCTAssertEqual(preparation.photo, originalPhoto)
+        XCTAssertTrue(preparation.isReadyForAnalysis)
+
+        preparation.prepare(Data([0x03]), preservesCurrentPhoto: true)
+        XCTAssertTrue(preprocessor.waitUntilStarted(at: 2))
+        XCTAssertTrue(preparation.isProcessing)
+        XCTAssertEqual(preparation.photo, originalPhoto)
+        XCTAssertFalse(preparation.isReadyForAnalysis)
+        preprocessor.release(at: 2)
+        try await waitUntil {
+            preparation.photo == replacementPhoto && !preparation.isProcessing
+        }
+        XCTAssertTrue(preparation.isReadyForAnalysis)
     }
 
     @MainActor
@@ -3295,6 +3363,48 @@ private final class SequencedPhotoPreprocessor: PhotoPreprocessing, @unchecked S
             }
             return try results.removeFirst().get()
         }
+    }
+}
+
+private final class ControlledPhotoPreprocessor: PhotoPreprocessing, @unchecked Sendable {
+    private final class Step: @unchecked Sendable {
+        let result: Result<SanitizedMealPhoto, Error>
+        let started = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+
+        init(result: Result<SanitizedMealPhoto, Error>) {
+            self.result = result
+        }
+    }
+
+    private let lock = NSLock()
+    private let steps: [Step]
+    private var nextStepIndex = 0
+
+    init(results: [Result<SanitizedMealPhoto, Error>]) {
+        steps = results.map(Step.init(result:))
+    }
+
+    func waitUntilStarted(at index: Int) -> Bool {
+        steps[index].started.wait(timeout: .now() + 3) == .success
+    }
+
+    func release(at index: Int) {
+        steps[index].release.signal()
+    }
+
+    func sanitize(_ input: MealPhotoInput) throws -> SanitizedMealPhoto {
+        let step = try lock.withLock {
+            guard nextStepIndex < steps.count else {
+                throw PhotoPreprocessingError.invalidImage
+            }
+            defer { nextStepIndex += 1 }
+            return steps[nextStepIndex]
+        }
+        step.started.signal()
+        _ = step.release.wait(timeout: .now() + 3)
+        try Task.checkCancellation()
+        return try step.result.get()
     }
 }
 
