@@ -2010,6 +2010,46 @@ final class MealAnalysisTests: XCTestCase {
     }
 
     @MainActor
+    func testVersionBearingLegacyShapedEstimateIsDiscardedAndNeverAnalyzed() async throws {
+        let container = try AppModelContainer.makeInMemory()
+        let store = SwiftDataPendingMealDraftStore(container: container)
+        let draft = try pendingDraft(state: .needsReview)
+        try store.save(draft)
+        let entity = try XCTUnwrap(
+            container.mainContext.fetch(FetchDescriptor<PendingMealDraftEntity>()).first
+        )
+        try setVersionBearingLegacyEstimate(
+            2,
+            estimate: try XCTUnwrap(draft.estimate),
+            on: entity
+        )
+        try container.mainContext.save()
+
+        XCTAssertEqual(
+            captureError { try store.load() } as? PendingMealDraftStoreError,
+            .invalidEstimate
+        )
+
+        let analyzer = RecordingDraftAnalyzer(outcomes: [.success])
+        let coordinator = try taskSixCoordinator(pendingDraftStore: store)
+        let workflow = MealDraftWorkflow(
+            store: store,
+            initialDraft: coordinator.pendingMealDraft,
+            consent: acceptedConsentStore(),
+            analyzerFactory: { analyzer },
+            now: { fixedNow },
+            localeIdentifier: { "en-SG" },
+            timeZoneIdentifier: { "Asia/Singapore" }
+        )
+
+        XCTAssertNil(workflow.draft)
+        XCTAssertEqual(coordinator.pendingDraftRestorationIssue, .corruptDraftDiscarded)
+        XCTAssertTrue(try container.mainContext.fetch(FetchDescriptor<PendingMealDraftEntity>()).isEmpty)
+        let requestCount = await analyzer.requestCount
+        XCTAssertEqual(requestCount, 0)
+    }
+
+    @MainActor
     func testCentralRestorationPreservesTransientFailureAndRetriesWithoutDeleting() throws {
         let persisted = try pendingDraft(state: .failed)
         let store = MemoryPendingMealDraftStore(draft: persisted)
@@ -2248,6 +2288,7 @@ final class MealAnalysisTests: XCTestCase {
     func testDraftValidationRejectsUUIDEstimateNoteImageAndPrivateErrorCorruption() throws {
         let container = try AppModelContainer.makeInMemory()
         let store = SwiftDataPendingMealDraftStore(container: container)
+        let estimate = try XCTUnwrap(pendingDraft(state: .needsReview).estimate)
 
         let mutations: [(
             mutate: (PendingMealDraftEntity) throws -> Void,
@@ -2262,7 +2303,15 @@ final class MealAnalysisTests: XCTestCase {
                 $0.lastPublicErrorCode = "server said user@example.test"
             }, .invalidState),
             ({ $0.estimateData = Data("not-json".utf8) }, .invalidEstimate),
-            ({ try setPersistedReviewVersion(2, on: $0) }, .invalidEstimate)
+            ({ try setPersistedReviewVersion(2, on: $0) }, .invalidEstimate),
+            ({ $0.estimateData = Data(#"{"version":1}"#.utf8) }, .invalidEstimate),
+            ({
+                try setVersionBearingLegacyEstimate(
+                    "2",
+                    estimate: estimate,
+                    on: $0
+                )
+            }, .invalidEstimate)
         ]
 
         for (index, mutation) in mutations.enumerated() {
@@ -2789,6 +2838,22 @@ private func setPersistedReviewVersion(
 ) throws {
     var json = try XCTUnwrap(
         JSONSerialization.jsonObject(with: try XCTUnwrap(entity.estimateData))
+            as? [String: Any]
+    )
+    json["version"] = version
+    entity.estimateData = try JSONSerialization.data(
+        withJSONObject: json,
+        options: [.sortedKeys]
+    )
+}
+
+private func setVersionBearingLegacyEstimate(
+    _ version: Any,
+    estimate: MealEstimate,
+    on entity: PendingMealDraftEntity
+) throws {
+    var json = try XCTUnwrap(
+        JSONSerialization.jsonObject(with: try JSONEncoder().encode(estimate))
             as? [String: Any]
     )
     json["version"] = version

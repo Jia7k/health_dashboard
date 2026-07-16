@@ -262,6 +262,19 @@ private struct PersistedMealReview: Codable {
     }
 }
 
+private struct PersistedMealReviewVersionProbe: Decodable {
+    let containsVersion: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case version
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        containsVersion = container.contains(.version)
+    }
+}
+
 @MainActor
 final class SwiftDataPendingMealDraftStore: PendingMealDraftStoring {
     private let container: ModelContainer
@@ -377,8 +390,15 @@ final class SwiftDataPendingMealDraftStore: PendingMealDraftStoring {
     private func decodeReview(
         _ data: Data
     ) throws -> (estimate: MealEstimate, nutritionOverride: NutritionValues?) {
-        if let persisted = try? decoder.decode(PersistedMealReview.self, from: data) {
-            guard persisted.version == PersistedMealReview.currentVersion else {
+        let probe: PersistedMealReviewVersionProbe
+        do {
+            probe = try decoder.decode(PersistedMealReviewVersionProbe.self, from: data)
+        } catch {
+            throw PendingMealDraftStoreError.invalidEstimate
+        }
+        if probe.containsVersion {
+            guard let persisted = try? decoder.decode(PersistedMealReview.self, from: data),
+                  persisted.version == PersistedMealReview.currentVersion else {
                 throw PendingMealDraftStoreError.invalidEstimate
             }
             return (persisted.estimate, persisted.nutritionOverride)
