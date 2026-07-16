@@ -1860,6 +1860,54 @@ final class MealAnalysisTests: XCTestCase {
     }
 
     @MainActor
+    func testPendingDraftRoundTripsVersionedNutritionOverride() throws {
+        let container = try AppModelContainer.makeInMemory()
+        let store = SwiftDataPendingMealDraftStore(container: container)
+        var draft = try pendingDraft(state: .needsReview)
+        draft.nutritionOverride = NutritionValues(
+            caloriesBest: 620,
+            caloriesLower: 500,
+            caloriesUpper: 760,
+            proteinGrams: 31,
+            carbohydrateGrams: 72,
+            fatGrams: 18,
+            fibreGrams: 8
+        )
+
+        try store.save(draft)
+        let restored = try XCTUnwrap(store.load())
+
+        XCTAssertEqual(restored.estimate, draft.estimate)
+        XCTAssertEqual(restored.nutritionOverride, draft.nutritionOverride)
+        let entity = try XCTUnwrap(
+            container.mainContext.fetch(FetchDescriptor<PendingMealDraftEntity>()).first
+        )
+        let json = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: try XCTUnwrap(entity.estimateData))
+                as? [String: Any]
+        )
+        XCTAssertEqual(json["version"] as? Int, 1)
+        XCTAssertNotNil(json["estimate"])
+    }
+
+    @MainActor
+    func testPendingDraftLoadsLegacyRawEstimateWithNoOverride() throws {
+        let container = try AppModelContainer.makeInMemory()
+        let store = SwiftDataPendingMealDraftStore(container: container)
+        let draft = try pendingDraft(state: .needsReview)
+        try store.save(draft)
+        let entity = try XCTUnwrap(
+            container.mainContext.fetch(FetchDescriptor<PendingMealDraftEntity>()).first
+        )
+        entity.estimateData = try JSONEncoder().encode(try XCTUnwrap(draft.estimate))
+        try container.mainContext.save()
+
+        let restored = try XCTUnwrap(store.load())
+        XCTAssertEqual(restored.estimate, draft.estimate)
+        XCTAssertNil(restored.nutritionOverride)
+    }
+
+    @MainActor
     func testPendingDraftReplaceDeleteAndFailedSaveAreAtomic() throws {
         let container = try AppModelContainer.makeInMemory()
         let saver = ToggleModelContextSaver()
@@ -1924,6 +1972,41 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertTrue(try container.mainContext.fetch(FetchDescriptor<PendingMealDraftEntity>()).isEmpty)
         let corruptDraftRequestCount = await analyzer.requestCount
         XCTAssertEqual(corruptDraftRequestCount, 0)
+    }
+
+    @MainActor
+    func testUnknownPersistedReviewVersionIsDiscardedAndNeverAnalyzed() async throws {
+        let container = try AppModelContainer.makeInMemory()
+        let store = SwiftDataPendingMealDraftStore(container: container)
+        try store.save(try pendingDraft(state: .needsReview))
+        let entity = try XCTUnwrap(
+            container.mainContext.fetch(FetchDescriptor<PendingMealDraftEntity>()).first
+        )
+        try setPersistedReviewVersion(2, on: entity)
+        try container.mainContext.save()
+
+        XCTAssertEqual(
+            captureError { try store.load() } as? PendingMealDraftStoreError,
+            .invalidEstimate
+        )
+
+        let analyzer = RecordingDraftAnalyzer(outcomes: [.success])
+        let coordinator = try taskSixCoordinator(pendingDraftStore: store)
+        let workflow = MealDraftWorkflow(
+            store: store,
+            initialDraft: coordinator.pendingMealDraft,
+            consent: acceptedConsentStore(),
+            analyzerFactory: { analyzer },
+            now: { fixedNow },
+            localeIdentifier: { "en-SG" },
+            timeZoneIdentifier: { "Asia/Singapore" }
+        )
+
+        XCTAssertNil(workflow.draft)
+        XCTAssertEqual(coordinator.pendingDraftRestorationIssue, .corruptDraftDiscarded)
+        XCTAssertTrue(try container.mainContext.fetch(FetchDescriptor<PendingMealDraftEntity>()).isEmpty)
+        let requestCount = await analyzer.requestCount
+        XCTAssertEqual(requestCount, 0)
     }
 
     @MainActor
@@ -2166,23 +2249,35 @@ final class MealAnalysisTests: XCTestCase {
         let container = try AppModelContainer.makeInMemory()
         let store = SwiftDataPendingMealDraftStore(container: container)
 
-        let mutations: [(PendingMealDraftEntity) -> Void] = [
-            { $0.requestID = "not-a-uuid" },
-            { $0.note = String(repeating: "n", count: 501) },
-            { $0.sanitizedJPEG = Data(repeating: 0xff, count: 2 * 1_024 * 1_024 + 1) },
-            { $0.lastPublicErrorCode = "server said user@example.test" },
-            { $0.estimateData = Data("not-json".utf8) }
+        let mutations: [(
+            mutate: (PendingMealDraftEntity) throws -> Void,
+            expectedError: PendingMealDraftStoreError
+        )] = [
+            ({ $0.requestID = "not-a-uuid" }, .invalidIdentifier),
+            ({ $0.note = String(repeating: "n", count: 501) }, .invalidNote),
+            ({
+                $0.sanitizedJPEG = Data(repeating: 0xff, count: 2 * 1_024 * 1_024 + 1)
+            }, .invalidJPEG),
+            ({
+                $0.lastPublicErrorCode = "server said user@example.test"
+            }, .invalidState),
+            ({ $0.estimateData = Data("not-json".utf8) }, .invalidEstimate),
+            ({ try setPersistedReviewVersion(2, on: $0) }, .invalidEstimate)
         ]
 
-        for (index, mutate) in mutations.enumerated() {
+        for (index, mutation) in mutations.enumerated() {
             try store.delete()
             try store.save(try pendingDraft(state: .needsReview))
             let entity = try XCTUnwrap(
                 container.mainContext.fetch(FetchDescriptor<PendingMealDraftEntity>()).first
             )
-            mutate(entity)
+            try mutation.mutate(entity)
             try container.mainContext.save()
-            XCTAssertNotNil(captureError { try store.load() }, "mutation \(index)")
+            XCTAssertEqual(
+                captureError { try store.load() } as? PendingMealDraftStoreError,
+                mutation.expectedError,
+                "mutation \(index)"
+            )
         }
     }
 
@@ -2685,6 +2780,21 @@ private func pendingDraft(state: PendingMealDraftState) throws -> PendingMealDra
             : nil,
         createdAt: fixedNow.addingTimeInterval(-60),
         updatedAt: fixedNow
+    )
+}
+
+private func setPersistedReviewVersion(
+    _ version: Int,
+    on entity: PendingMealDraftEntity
+) throws {
+    var json = try XCTUnwrap(
+        JSONSerialization.jsonObject(with: try XCTUnwrap(entity.estimateData))
+            as? [String: Any]
+    )
+    json["version"] = version
+    entity.estimateData = try JSONSerialization.data(
+        withJSONObject: json,
+        options: [.sortedKeys]
     )
 }
 

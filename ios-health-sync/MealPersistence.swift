@@ -248,6 +248,20 @@ enum PendingMealDraftStoreError: Error, Equatable {
     var isStoredDataCorruption: Bool { true }
 }
 
+private struct PersistedMealReview: Codable {
+    static let currentVersion = 1
+
+    let version: Int
+    let estimate: MealEstimate
+    let nutritionOverride: NutritionValues?
+
+    init(estimate: MealEstimate, nutritionOverride: NutritionValues?) {
+        version = Self.currentVersion
+        self.estimate = estimate
+        self.nutritionOverride = nutritionOverride
+    }
+}
+
 @MainActor
 final class SwiftDataPendingMealDraftStore: PendingMealDraftStoring {
     private let container: ModelContainer
@@ -291,7 +305,14 @@ final class SwiftDataPendingMealDraftStore: PendingMealDraftStoring {
         }
         let estimateData: Data?
         do {
-            estimateData = try draft.estimate.map(encoder.encode)
+            if let estimate = draft.estimate {
+                estimateData = try encoder.encode(PersistedMealReview(
+                    estimate: estimate,
+                    nutritionOverride: draft.nutritionOverride
+                ))
+            } else {
+                estimateData = nil
+            }
         } catch {
             throw PendingMealDraftStoreError.invalidEstimate
         }
@@ -326,11 +347,9 @@ final class SwiftDataPendingMealDraftStore: PendingMealDraftStoring {
             throw PendingMealDraftStoreError.invalidState
         }
 
-        let estimate: MealEstimate?
+        let review: (estimate: MealEstimate, nutritionOverride: NutritionValues?)?
         do {
-            estimate = try entity.estimateData.map {
-                try decoder.decode(MealEstimate.self, from: $0)
-            }
+            review = try entity.estimateData.map(decodeReview)
         } catch {
             throw PendingMealDraftStoreError.invalidEstimate
         }
@@ -340,7 +359,8 @@ final class SwiftDataPendingMealDraftStore: PendingMealDraftStoring {
             mealTimestamp: entity.mealTimestamp,
             note: entity.note,
             sanitizedJPEG: entity.sanitizedJPEG,
-            estimate: estimate,
+            estimate: review?.estimate,
+            nutritionOverride: review?.nutritionOverride,
             state: state,
             lastPublicErrorCode: entity.lastPublicErrorCode,
             createdAt: entity.createdAt,
@@ -351,6 +371,22 @@ final class SwiftDataPendingMealDraftStore: PendingMealDraftStoring {
             return draft
         } catch {
             throw mappedValidationError(error)
+        }
+    }
+
+    private func decodeReview(
+        _ data: Data
+    ) throws -> (estimate: MealEstimate, nutritionOverride: NutritionValues?) {
+        if let persisted = try? decoder.decode(PersistedMealReview.self, from: data) {
+            guard persisted.version == PersistedMealReview.currentVersion else {
+                throw PendingMealDraftStoreError.invalidEstimate
+            }
+            return (persisted.estimate, persisted.nutritionOverride)
+        }
+        do {
+            return (try decoder.decode(MealEstimate.self, from: data), nil)
+        } catch {
+            throw PendingMealDraftStoreError.invalidEstimate
         }
     }
 
