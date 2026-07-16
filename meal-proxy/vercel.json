@@ -1,5 +1,11 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/meal-estimate.mjs": {
+      "maxDuration": 60,
+      "supportsCancellation": true
+    }
+  },
   "headers": [
     {
       "source": "/api/meal-estimate",

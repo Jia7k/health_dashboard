@@ -54,7 +54,13 @@ test("deployment configuration exposes only the meal-estimate function with rout
 
   assert.deepEqual(handlers, ["meal-estimate.mjs"]);
   assert.equal(vercel.$schema, "https://openapi.vercel.sh/vercel.json");
-  assert.deepEqual(Object.keys(vercel).sort(), ["$schema", "headers"]);
+  assert.deepEqual(Object.keys(vercel).sort(), ["$schema", "functions", "headers"]);
+  assert.deepEqual(vercel.functions, {
+    "api/meal-estimate.mjs": {
+      maxDuration: 60,
+      supportsCancellation: true
+    }
+  });
   assert.equal(packageJson.engines.node, "24.x");
   assert.equal(packageLock.packages[""].engines.node, packageJson.engines.node);
   assert.equal(vercel.headers.length, 1);
