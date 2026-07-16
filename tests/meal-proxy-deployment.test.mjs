@@ -120,7 +120,10 @@ test("deployment documentation separates source evidence from paid, account, dep
   ]) {
     assert.ok(documentation.includes(url), `missing official source: ${url}`);
   }
-  assert.match(proxyReadme, /OPENAI_MODEL.*immutable|immutable.*OPENAI_MODEL/is);
+  assert.match(
+    proxyReadme,
+    /OPENAI_MODEL.*exact evaluated catalog identifier.*gpt-5\.6-terra.*re-evaluat.*before.*change/is
+  );
   assert.match(proxyReadme, /60-second.*10.*source IP.*429/is);
   assert.match(proxyReadme, /not medical advice or measurements/i);
   assert.match(proxyReadme, /not intentionally retain photos server-side/i);
