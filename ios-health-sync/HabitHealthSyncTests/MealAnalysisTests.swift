@@ -135,6 +135,96 @@ final class MealAnalysisTests: XCTestCase {
         XCTAssertEqual(mismatch.warnings, ["macroEnergyMismatch"])
     }
 
+    func testReviewedEstimateSelectsOverrideWithoutChangingStrictBaseEstimate() throws {
+        let estimate = try StrictMealResponseDecoder().decode(
+            validEstimateData(),
+            expectedRequestId: requestId
+        )
+        let override = NutritionValues(
+            caloriesBest: 620,
+            caloriesLower: 500,
+            caloriesUpper: 760,
+            proteinGrams: 31,
+            carbohydrateGrams: 72,
+            fatGrams: 18,
+            fibreGrams: 8
+        )
+
+        let reviewed = try ReviewedMealEstimateValidator.validated(
+            ReviewedMealEstimate(estimate: estimate, nutritionOverride: override)
+        )
+
+        XCTAssertEqual(reviewed.effectiveNutrition, override)
+        XCTAssertEqual(reviewed.estimate.nutrition.caloriesBest, 500)
+        XCTAssertNoThrow(try MealEstimateValidator.validate(reviewed.estimate))
+    }
+
+    func testReviewedEstimateCanonicalizesItemSumAndRetainsOverrideAfterItemEdit() throws {
+        let estimate = try StrictMealResponseDecoder().decode(
+            validEstimateData(),
+            expectedRequestId: requestId
+        )
+        let canonical = try ReviewedMealEstimateValidator.validated(
+            ReviewedMealEstimate(
+                estimate: estimate,
+                nutritionOverride: estimate.nutrition
+            )
+        )
+        XCTAssertNil(canonical.nutritionOverride)
+
+        let override = NutritionValues(
+            caloriesBest: 620,
+            caloriesLower: 500,
+            caloriesUpper: 760,
+            proteinGrams: 31,
+            carbohydrateGrams: 72,
+            fatGrams: 18,
+            fibreGrams: 8
+        )
+        var edited = ReviewedMealEstimate(estimate: estimate, nutritionOverride: override)
+        edited.estimate.items[0].nutrition.caloriesBest = 400
+        edited = try ReviewedMealEstimateValidator.recalculated(edited)
+
+        XCTAssertEqual(edited.estimate.nutrition.caloriesBest, 550)
+        XCTAssertEqual(edited.effectiveNutrition, override)
+        XCTAssertEqual(edited.nutritionOverride, override)
+    }
+
+    func testReviewedEstimateRejectsInvalidOverrideFields() throws {
+        let estimate = try StrictMealResponseDecoder().decode(
+            validEstimateData(),
+            expectedRequestId: requestId
+        )
+        let invalidValues = [
+            NutritionValues(
+                caloriesBest: 500, caloriesLower: -1, caloriesUpper: 600,
+                proteinGrams: 1, carbohydrateGrams: 1, fatGrams: 1, fibreGrams: 1
+            ),
+            NutritionValues(
+                caloriesBest: 10_001, caloriesLower: 500, caloriesUpper: 10_001,
+                proteinGrams: 1, carbohydrateGrams: 1, fatGrams: 1, fibreGrams: 1
+            ),
+            NutritionValues(
+                caloriesBest: 500, caloriesLower: 600, caloriesUpper: 700,
+                proteinGrams: 1, carbohydrateGrams: 1, fatGrams: 1, fibreGrams: 1
+            ),
+            NutritionValues(
+                caloriesBest: 500, caloriesLower: 400, caloriesUpper: 12_001,
+                proteinGrams: 1, carbohydrateGrams: 1, fatGrams: 1, fibreGrams: 1
+            ),
+            NutritionValues(
+                caloriesBest: 500, caloriesLower: 400, caloriesUpper: 600,
+                proteinGrams: .infinity, carbohydrateGrams: 1, fatGrams: 1, fibreGrams: 1
+            )
+        ]
+
+        for value in invalidValues {
+            XCTAssertThrowsError(try ReviewedMealEstimateValidator.validated(
+                ReviewedMealEstimate(estimate: estimate, nutritionOverride: value)
+            ))
+        }
+    }
+
     func testStrictDecoderMatchesSharedProxyParityFixtures() throws {
         let fixtureURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

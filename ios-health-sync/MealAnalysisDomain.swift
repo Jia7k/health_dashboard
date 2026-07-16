@@ -91,6 +91,71 @@ struct MealEstimate: Codable, Equatable, Sendable {
     var warnings: [String]
 }
 
+struct ReviewedMealEstimate: Equatable, Sendable {
+    var estimate: MealEstimate
+    var nutritionOverride: NutritionValues?
+
+    var effectiveNutrition: NutritionValues {
+        nutritionOverride ?? estimate.nutrition
+    }
+
+    var usesItemSum: Bool {
+        nutritionOverride == nil
+    }
+
+    mutating func useItemSum() {
+        nutritionOverride = nil
+    }
+}
+
+enum ReviewedMealEstimateValidationError: Error, Equatable, Sendable {
+    case invalidCalories
+    case invalidMacros
+}
+
+enum ReviewedMealEstimateValidator {
+    static func validated(
+        _ reviewed: ReviewedMealEstimate
+    ) throws -> ReviewedMealEstimate {
+        var reviewed = reviewed
+        try MealEstimateValidator.validate(reviewed.estimate)
+        if let override = reviewed.nutritionOverride {
+            try validateOverride(override)
+            if override == reviewed.estimate.nutrition {
+                reviewed.nutritionOverride = nil
+            }
+        }
+        return reviewed
+    }
+
+    static func recalculated(
+        _ reviewed: ReviewedMealEstimate
+    ) throws -> ReviewedMealEstimate {
+        var reviewed = reviewed
+        reviewed.estimate = try MealEstimateValidator.recalculated(reviewed.estimate)
+        return try validated(reviewed)
+    }
+
+    private static func validateOverride(_ value: NutritionValues) throws {
+        guard value.caloriesLower >= 0,
+              (1...10_000).contains(value.caloriesBest),
+              value.caloriesUpper >= 1,
+              value.caloriesUpper <= 12_000,
+              value.caloriesLower <= value.caloriesBest,
+              value.caloriesBest <= value.caloriesUpper else {
+            throw ReviewedMealEstimateValidationError.invalidCalories
+        }
+        guard [
+            value.proteinGrams,
+            value.carbohydrateGrams,
+            value.fatGrams,
+            value.fibreGrams
+        ].allSatisfy({ $0.isFinite && (0...1_000).contains($0) }) else {
+            throw ReviewedMealEstimateValidationError.invalidMacros
+        }
+    }
+}
+
 enum MealAnalysisPublicErrorCode: String, Codable, CaseIterable, Sendable {
     case consentRequired = "consent_required"
     case configurationRequired = "configuration_required"
@@ -118,6 +183,7 @@ struct PendingMealDraft: Codable, Equatable, Sendable {
     var note: String?
     var sanitizedJPEG: Data
     var estimate: MealEstimate?
+    var nutritionOverride: NutritionValues? = nil
     var state: PendingMealDraftState
     var lastPublicErrorCode: String?
     let createdAt: Date
@@ -323,18 +389,27 @@ enum PendingMealDraftValidator {
 
         if let estimate = draft.estimate {
             do {
-                try MealEstimateValidator.validate(estimate)
+                _ = try ReviewedMealEstimateValidator.validated(
+                    ReviewedMealEstimate(
+                        estimate: estimate,
+                        nutritionOverride: draft.nutritionOverride
+                    )
+                )
             } catch {
                 throw PendingMealDraftValidationError.invalidEstimate
             }
             guard estimate.requestId == draft.requestId else {
                 throw PendingMealDraftValidationError.invalidEstimate
             }
+        } else if draft.nutritionOverride != nil {
+            throw PendingMealDraftValidationError.invalidEstimate
         }
 
         switch draft.state {
         case .captured, .uploading:
-            guard draft.estimate == nil, draft.lastPublicErrorCode == nil else {
+            guard draft.estimate == nil,
+                  draft.nutritionOverride == nil,
+                  draft.lastPublicErrorCode == nil else {
                 throw PendingMealDraftValidationError.invalidState
             }
         case .needsReview:
@@ -343,6 +418,7 @@ enum PendingMealDraftValidator {
             }
         case .failed:
             guard draft.estimate == nil,
+                  draft.nutritionOverride == nil,
                   let code = draft.lastPublicErrorCode,
                   MealAnalysisPublicErrorCode(rawValue: code) != nil else {
                 throw PendingMealDraftValidationError.invalidPublicErrorCode
