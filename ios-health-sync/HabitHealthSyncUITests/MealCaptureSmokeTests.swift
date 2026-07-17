@@ -817,6 +817,170 @@ final class MealCaptureSmokeTests: XCTestCase {
         ).firstMatch.exists)
     }
 
+    func testReviewedOverrideLogsFuelExactlyOnceAndClearsDraft() {
+        let app = launchPendingReviewFixture()
+        openPendingReview(in: app)
+
+        app.buttons["mealReview.editValues"].tap()
+        XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
+        replaceText(
+            in: app.textFields["mealNutritionEditor.caloriesBest"],
+            with: "620",
+            app: app
+        )
+        replaceText(
+            in: app.textFields["mealNutritionEditor.caloriesUpper"],
+            with: "760",
+            app: app
+        )
+        app.buttons["mealNutritionEditor.save"].tap()
+
+        XCTAssertFalse(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 3))
+        XCTAssertEqual(
+            app.staticTexts["mealReview.summary.range"].label,
+            "400–760 kcal estimated range"
+        )
+        app.buttons["mealReview.confirm"].tap()
+
+        XCTAssertFalse(app.navigationBars["Review Estimate"].waitForExistence(timeout: 2))
+        XCTAssertFalse(app.buttons["today.pendingMealDraft"].waitForExistence(timeout: 2))
+
+        let sync = app.staticTexts["fuel.sync"]
+        sync.scrollToVisible(in: app)
+        assertLabel("All meals synced", for: sync)
+        assertLabel("Health", for: app.staticTexts["fuel.provenance"])
+        XCTAssertEqual(app.staticTexts["fuel.calories"].label, "620 kcal")
+        XCTAssertEqual(app.staticTexts["fuel.range"].label, "400-760 estimated range")
+
+        app.tabBars.buttons["Meal"].tap()
+        let mealIdentifier = "meal.40000000-0000-4000-8000-000000000001"
+        let row = app.otherElements[mealIdentifier]
+        row.scrollToVisible(in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        XCTAssertEqual(app.otherElements.matching(identifier: mealIdentifier).count, 1)
+    }
+
+    func testSummaryFirstReviewAtAccessibilityXXXLKeepsControlsReachable() {
+        let app = launchPendingReviewFixture(extraArguments: [
+            "-UIPreferredContentSizeCategoryName",
+            "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        openPendingReview(in: app)
+        XCTAssertTrue(app.scrollViews["mealReview.scroll"].waitForExistence(timeout: 3))
+
+        for identifier in [
+            "mealReview.summary.calories",
+            "mealReview.summary.range",
+            "mealReview.summary.macro.protein",
+            "mealReview.summary.macro.carbs",
+            "mealReview.summary.macro.fat",
+            "mealReview.summary.macro.fibre"
+        ] {
+            assertVisibleText(app.staticTexts[identifier], identifier: identifier, in: app)
+        }
+
+        for identifier in [
+            "mealReview.item.0.edit",
+            "mealReview.item.add",
+            "mealReview.clarification.option.0",
+            "mealReview.provenance.edit",
+            "mealReview.confirm"
+        ] {
+            assertReachableControl(app.buttons[identifier], identifier: identifier, in: app)
+        }
+
+        let editValues = app.buttons["mealReview.editValues"]
+        assertVisibleHittableControl(editValues, identifier: "mealReview.editValues", in: app)
+        editValues.tap()
+        XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
+
+        assertVisibleHittableControl(
+            app.textFields["mealNutritionEditor.mealName"],
+            identifier: "mealNutritionEditor.mealName",
+            in: app
+        )
+        assertVisibleHittableControl(
+            app.datePickers["mealNutritionEditor.timestamp"],
+            identifier: "mealNutritionEditor.timestamp",
+            in: app
+        )
+        assertVisibleHittableControl(
+            app.textViews["mealNutritionEditor.note"],
+            identifier: "mealNutritionEditor.note",
+            in: app
+        )
+        for identifier in [
+            "mealNutritionEditor.caloriesLower",
+            "mealNutritionEditor.caloriesBest",
+            "mealNutritionEditor.caloriesUpper",
+            "mealNutritionEditor.protein",
+            "mealNutritionEditor.carbs",
+            "mealNutritionEditor.fat",
+            "mealNutritionEditor.fibre"
+        ] {
+            assertVisibleHittableControl(
+                app.textFields[identifier],
+                identifier: identifier,
+                in: app
+            )
+        }
+
+        let reviewItems = app.buttons["mealNutritionEditor.items"]
+        assertReachableControl(reviewItems, identifier: "mealNutritionEditor.items", in: app)
+        assertOperableSystemControl(
+            app.buttons["mealNutritionEditor.save"],
+            identifier: "mealNutritionEditor.save",
+            in: app
+        )
+        let editorCancel = app.navigationBars["Edit Meal Values"].buttons["Cancel"]
+        assertOperableSystemControl(
+            editorCancel,
+            identifier: "Edit Meal Values.Cancel",
+            in: app
+        )
+        editorCancel.tap()
+        XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 3))
+
+        assertVisibleHittableControl(
+            app.buttons["mealReview.editValues"],
+            identifier: "mealReview.editValues after Cancel",
+            in: app
+        )
+        app.buttons["mealReview.editValues"].tap()
+        XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
+        let save = app.buttons["mealNutritionEditor.save"]
+        assertOperableSystemControl(
+            save,
+            identifier: "mealNutritionEditor.save reopened",
+            in: app
+        )
+        save.tap()
+        XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 3))
+
+        assertVisibleHittableControl(
+            app.buttons["mealReview.editValues"],
+            identifier: "mealReview.editValues after Save",
+            in: app
+        )
+        app.buttons["mealReview.editValues"].tap()
+        XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
+        let reopenedReviewItems = app.buttons["mealNutritionEditor.items"]
+        assertReachableControl(
+            reopenedReviewItems,
+            identifier: "mealNutritionEditor.items reopened",
+            in: app
+        )
+        reopenedReviewItems.tap()
+        XCTAssertFalse(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 3))
+        assertReachableControl(
+            app.buttons["mealReview.item.0.edit"],
+            identifier: "mealReview.item.0.edit after Review Items",
+            in: app
+        )
+    }
+
     func testTask6ReviewAndPendingDraftVisualQA() throws {
         try captureTask6VisualQA(suffix: "standard", extraArguments: [])
         try captureTask6VisualQA(
@@ -1068,6 +1232,210 @@ final class MealCaptureSmokeTests: XCTestCase {
         )
     }
 
+    private func assertLabel(
+        _ expectedLabel: String,
+        for element: XCUIElement,
+        timeout: TimeInterval = 10
+    ) {
+        XCTAssertTrue(element.waitForExistence(timeout: 3), expectedLabel)
+        let expectation = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", expectedLabel),
+            object: element
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [expectation], timeout: timeout),
+            .completed,
+            "Expected \(expectedLabel), found \(element.label)"
+        )
+    }
+
+    private func assertVisibleText(
+        _ element: XCUIElement,
+        identifier: String,
+        in app: XCUIApplication
+    ) {
+        scrollTask6ElementToVisible(element, in: app)
+        XCTAssertTrue(element.waitForExistence(timeout: 3), identifier)
+        scrollTask6ElementToVisible(element, in: app)
+        XCTAssertFalse(
+            element.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            identifier
+        )
+        assertVisibleFrame(of: element, identifier: identifier, in: app)
+    }
+
+    private func assertReachableControl(
+        _ element: XCUIElement,
+        identifier: String,
+        in app: XCUIApplication
+    ) {
+        let avoidsFixedConfirmation = identifier != "mealReview.confirm"
+        scrollTask6ElementToVisible(
+            element,
+            in: app,
+            avoidingFixedConfirmation: avoidsFixedConfirmation
+        )
+        XCTAssertTrue(element.waitForExistence(timeout: 3), identifier)
+        scrollTask6ElementToVisible(
+            element,
+            in: app,
+            avoidingFixedConfirmation: avoidsFixedConfirmation
+        )
+        assertVisibleFrame(
+            of: element,
+            identifier: identifier,
+            in: app,
+            avoidingFixedConfirmation: avoidsFixedConfirmation
+        )
+        XCTAssertTrue(element.isHittable, identifier)
+        XCTAssertGreaterThanOrEqual(element.frame.width, 44, identifier)
+        XCTAssertGreaterThanOrEqual(element.frame.height, 44, identifier)
+    }
+
+    private func assertOperableSystemControl(
+        _ element: XCUIElement,
+        identifier: String,
+        in app: XCUIApplication
+    ) {
+        assertVisibleHittableControl(element, identifier: identifier, in: app)
+    }
+
+    private func assertVisibleHittableControl(
+        _ element: XCUIElement,
+        identifier: String,
+        in app: XCUIApplication
+    ) {
+        scrollTask6ElementToVisible(element, in: app)
+        XCTAssertTrue(element.waitForExistence(timeout: 3), identifier)
+        scrollTask6ElementToVisible(element, in: app)
+        nudgeTask6ElementToHittable(element, in: app)
+        assertVisibleFrame(of: element, identifier: identifier, in: app)
+        XCTAssertTrue(element.isHittable, identifier)
+    }
+
+    private func nudgeTask6ElementToHittable(
+        _ element: XCUIElement,
+        in app: XCUIApplication
+    ) {
+        for _ in 0..<4 {
+            if element.isHittable { return }
+            let expectation = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "isHittable == true"),
+                object: element
+            )
+            if XCTWaiter.wait(for: [expectation], timeout: 0.5) == .completed {
+                return
+            }
+
+            let visibleFrame = task6VisibleFrame(
+                in: app,
+                avoidingFixedConfirmation: true
+            )
+            let shouldScrollBack = element.exists
+                && !element.frame.isEmpty
+                && element.frame.midY < visibleFrame.midY
+            let reviewScroll = app.scrollViews["mealReview.scroll"]
+            let form = app.collectionViews.firstMatch
+            if !app.navigationBars["Edit Meal Values"].exists, reviewScroll.exists {
+                shouldScrollBack
+                    ? reviewScroll.swipeDown(velocity: .slow)
+                    : reviewScroll.swipeUp(velocity: .slow)
+            } else if form.exists {
+                shouldScrollBack
+                    ? form.swipeDown(velocity: .slow)
+                    : form.swipeUp(velocity: .slow)
+            } else {
+                shouldScrollBack
+                    ? app.swipeDown(velocity: .slow)
+                    : app.swipeUp(velocity: .slow)
+            }
+            scrollTask6ElementToVisible(element, in: app)
+        }
+    }
+
+    private func assertVisibleFrame(
+        of element: XCUIElement,
+        identifier: String,
+        in app: XCUIApplication,
+        avoidingFixedConfirmation: Bool = true
+    ) {
+        let frame = element.frame
+        let visibleFrame = task6VisibleFrame(
+            in: app,
+            avoidingFixedConfirmation: avoidingFixedConfirmation
+        )
+        let intersection = visibleFrame.intersection(frame)
+        let requiredWidth = min(frame.width, 44)
+        let requiredHeight = min(frame.height, 44)
+        XCTAssertFalse(frame.isEmpty, identifier)
+        XCTAssertFalse(intersection.isNull, "\(identifier) is outside \(visibleFrame): \(frame)")
+        XCTAssertGreaterThanOrEqual(intersection.width, requiredWidth, identifier)
+        XCTAssertGreaterThanOrEqual(intersection.height, requiredHeight, identifier)
+    }
+
+    private func scrollTask6ElementToVisible(
+        _ element: XCUIElement,
+        in app: XCUIApplication,
+        avoidingFixedConfirmation: Bool = true
+    ) {
+        let visibleFrame = task6VisibleFrame(
+            in: app,
+            avoidingFixedConfirmation: avoidingFixedConfirmation
+        )
+        for _ in 0..<14 {
+            let exists = element.exists
+            if exists {
+                let frame = element.frame
+                let intersection = visibleFrame.intersection(frame)
+                if !frame.isEmpty,
+                   !intersection.isNull,
+                   intersection.width >= min(frame.width, 44),
+                   intersection.height >= min(frame.height, 44) {
+                    return
+                }
+            }
+
+            let shouldScrollBack = exists
+                && !element.frame.isEmpty
+                && element.frame.midY < visibleFrame.minY
+            let reviewScroll = app.scrollViews["mealReview.scroll"]
+            let form = app.collectionViews.firstMatch
+            if !app.navigationBars["Edit Meal Values"].exists, reviewScroll.exists {
+                shouldScrollBack
+                    ? reviewScroll.swipeDown(velocity: .slow)
+                    : reviewScroll.swipeUp(velocity: .slow)
+            } else if form.exists {
+                shouldScrollBack
+                    ? form.swipeDown(velocity: .slow)
+                    : form.swipeUp(velocity: .slow)
+            } else {
+                shouldScrollBack
+                    ? app.swipeDown(velocity: .slow)
+                    : app.swipeUp(velocity: .slow)
+            }
+        }
+    }
+
+    private func task6VisibleFrame(
+        in app: XCUIApplication,
+        avoidingFixedConfirmation: Bool
+    ) -> CGRect {
+        var visibleFrame = app.frame.insetBy(dx: 0, dy: 64)
+        guard avoidingFixedConfirmation,
+              app.navigationBars["Review Estimate"].exists,
+              !app.navigationBars["Edit Meal Values"].exists else {
+            return visibleFrame
+        }
+
+        let confirmation = app.buttons["mealReview.confirm"]
+        guard confirmation.exists else { return visibleFrame }
+        let contentMaxY = min(visibleFrame.maxY, confirmation.frame.minY - 12)
+        if contentMaxY > visibleFrame.minY {
+            visibleFrame.size.height = contentMaxY - visibleFrame.minY
+        }
+        return visibleFrame
+    }
+
     private func captureVisualQA(suffix: String, extraArguments: [String]) throws {
         let app = XCUIApplication()
         app.launchArguments = fixtureArguments(resetAIState: true) + extraArguments
@@ -1192,104 +1560,110 @@ final class MealCaptureSmokeTests: XCTestCase {
     }
 
     private func captureTask6VisualQA(suffix: String, extraArguments: [String]) throws {
-        let restored = XCUIApplication()
-        restored.launchArguments = fixtureArguments(resetAIState: true)
-            + ["-FixturePendingFailedDraft"]
-            + extraArguments
-        restored.launch()
-        let retryDraft = restored.buttons["Meal draft waiting to retry"]
-        retryDraft.scrollToVisible(in: restored)
-        retryDraft.tap()
-        XCTAssertTrue(restored.navigationBars["Meal Photo"].waitForExistence(timeout: 3))
-        try capture(
-            restored,
-            at: "/private/tmp/task6-review-fix-restored-failed-top-\(suffix).png"
-        )
-        let restoredNote = restored.textViews["mealCapture.note.input"]
-        if suffix == "ax3" {
-            restoredNote.scrollToVisible(in: restored)
-        }
-        XCTAssertEqual(restoredNote.value as? String, "Less rice")
-        try capture(
-            restored,
-            at: "/private/tmp/task6-review-fix-restored-failed-note-\(suffix).png"
-        )
-        restored.terminate()
-
         let app = XCUIApplication()
-        app.launchArguments = fixtureArguments(resetAIState: true) + ["-FixturePendingMealDraft"] + extraArguments
+        app.launchArguments = fixtureArguments(resetAIState: true)
+            + ["-FixturePendingMealDraft"]
+            + extraArguments
         app.launch()
-        let command = app.buttons["Meal draft waiting for review"]
-        command.scrollToVisible(in: app)
-        XCTAssertTrue(command.waitForExistence(timeout: 3))
-        if suffix == "ax3" {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
-                .press(
-                    forDuration: 0.1,
-                    thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.64)),
-                    withVelocity: 100,
-                    thenHoldForDuration: 0.5
-                )
-        }
-        try app.screenshot().pngRepresentation.write(
-            to: URL(fileURLWithPath: "/private/tmp/task6-today-pending-\(suffix).png")
+        openPendingReview(in: app)
+
+        let summary = app.staticTexts["mealReview.summary.calories"]
+        assertVisibleText(summary, identifier: "mealReview.summary.calories", in: app)
+        try captureFresh(app, at: "/private/tmp/meal-review-summary-\(suffix).png")
+
+        let editValues = app.buttons["mealReview.editValues"]
+        assertVisibleHittableControl(editValues, identifier: "mealReview.editValues", in: app)
+        editValues.tap()
+        XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
+        assertVisibleHittableControl(
+            app.textFields["mealNutritionEditor.mealName"],
+            identifier: "mealNutritionEditor.mealName",
+            in: app
         )
-        command.tap()
+        try captureFresh(app, at: "/private/tmp/meal-review-editor-\(suffix).png")
+
+        replaceText(
+            in: app.textFields["mealNutritionEditor.caloriesBest"],
+            with: "620",
+            app: app
+        )
+        let validationError = app.staticTexts["mealNutritionEditor.calories.error"]
+        assertVisibleText(
+            validationError,
+            identifier: "mealNutritionEditor.calories.error",
+            in: app
+        )
+        assertFullyVisibleForCapture(
+            validationError,
+            identifier: "mealNutritionEditor.calories.error",
+            in: app
+        )
+        XCTAssertFalse(app.buttons["mealNutritionEditor.save"].isEnabled)
+        try captureFresh(app, at: "/private/tmp/meal-review-validation-\(suffix).png")
+
+        let editorCancel = app.navigationBars["Edit Meal Values"].buttons["Cancel"]
+        XCTAssertTrue(editorCancel.waitForExistence(timeout: 3))
+        XCTAssertTrue(editorCancel.isHittable)
+        editorCancel.tap()
         XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 3))
-        try app.screenshot().pngRepresentation.write(
-            to: URL(fileURLWithPath: "/private/tmp/task6-review-\(suffix).png")
+
+        let reopenValues = app.buttons["mealReview.editValues"]
+        assertVisibleHittableControl(
+            reopenValues,
+            identifier: "mealReview.editValues after validation",
+            in: app
         )
-        try capture(app, at: "/private/tmp/task6-review-fix-review-\(suffix).png")
+        reopenValues.tap()
+        XCTAssertTrue(app.navigationBars["Edit Meal Values"].waitForExistence(timeout: 3))
+        replaceText(
+            in: app.textFields["mealNutritionEditor.caloriesBest"],
+            with: "620",
+            app: app
+        )
+        replaceText(
+            in: app.textFields["mealNutritionEditor.caloriesUpper"],
+            with: "760",
+            app: app
+        )
+        XCTAssertFalse(validationError.waitForExistence(timeout: 2))
+        let reviewItems = app.buttons["mealNutritionEditor.items"]
+        assertReachableControl(reviewItems, identifier: "mealNutritionEditor.items", in: app)
+        reviewItems.tap()
+
+        XCTAssertTrue(app.navigationBars["Review Estimate"].waitForExistence(timeout: 3))
+        let itemEdit = app.buttons["mealReview.item.0.edit"]
+        assertReachableControl(itemEdit, identifier: "mealReview.item.0.edit", in: app)
+        try captureFresh(app, at: "/private/tmp/meal-review-items-\(suffix).png")
+
+        let clarification = app.buttons["mealReview.clarification.option.0"]
+        assertReachableControl(
+            clarification,
+            identifier: "mealReview.clarification.option.0",
+            in: app
+        )
+        waitForReviewToolbar(in: app)
+        try captureFresh(app, at: "/private/tmp/meal-review-clarification-\(suffix).png")
 
         let provenance = app.buttons["mealReview.provenance.edit"]
-        provenance.scrollToVisible(in: app)
+        assertReachableControl(provenance, identifier: "mealReview.provenance.edit", in: app)
+        assertReachableControl(
+            app.buttons["mealReview.confirm"],
+            identifier: "mealReview.confirm",
+            in: app
+        )
         waitForReviewToolbar(in: app)
-        try capture(app, at: "/private/tmp/task6-rereview-review-\(suffix).png")
-        provenance.tap()
-        XCTAssertTrue(app.navigationBars["Edit Estimated Provenance"].waitForExistence(timeout: 3))
-        try capture(app, at: "/private/tmp/task6-review-fix-provenance-edit-\(suffix).png")
-        app.navigationBars["Edit Estimated Provenance"].buttons["Cancel"].tap()
-
-        let add = app.buttons["mealReview.item.add"]
-        add.scrollToVisible(in: app)
-        add.tap()
-        XCTAssertTrue(app.navigationBars["Edit"].waitForExistence(timeout: 3))
-        try capture(app, at: "/private/tmp/task6-review-fix-add-item-\(suffix).png")
-        app.buttons["Save Item"].tap()
-        let remove = app.buttons["mealReview.item.2.remove"]
-        remove.scrollToVisible(in: app)
-        XCTAssertTrue(remove.exists)
-        try capture(app, at: "/private/tmp/task6-review-fix-add-remove-\(suffix).png")
-        waitForReviewToolbar(in: app)
-        try capture(app, at: "/private/tmp/task6-rereview-add-remove-\(suffix).png")
-        remove.tap()
+        try captureFresh(app, at: "/private/tmp/meal-review-confirm-\(suffix).png")
         app.terminate()
+    }
 
-        let failedSave = XCUIApplication()
-        failedSave.launchArguments = fixtureArguments(resetAIState: true)
-            + ["-FixturePendingMealDraft", "-FixturePendingDraftSaveFailure"]
-            + extraArguments
-        failedSave.launch()
-        let failedPending = failedSave.buttons["Meal draft waiting for review"]
-        failedPending.scrollToVisible(in: failedSave)
-        failedPending.tap()
-        failedSave.navigationBars["Review Estimate"].buttons["Cancel"].tap()
-        failedSave.buttons["Keep Draft"].tap()
-        let persistenceError = failedSave.staticTexts[
-            "Meal draft changes could not be saved. Try again."
-        ]
-        persistenceError.scrollToVisible(in: failedSave)
-        XCTAssertTrue(persistenceError.exists)
-        try capture(
-            failedSave,
-            at: "/private/tmp/task6-review-fix-save-failure-\(suffix).png"
-        )
-        waitForReviewToolbar(in: failedSave)
-        try capture(
-            failedSave,
-            at: "/private/tmp/task6-rereview-save-failure-\(suffix).png"
-        )
-        failedSave.terminate()
+    private func captureFresh(_ app: XCUIApplication, at path: String) throws {
+        let url = URL(fileURLWithPath: path)
+        try? FileManager.default.removeItem(at: url)
+        XCTAssertEqual(app.state, .runningForeground)
+        _ = XCUIScreen.main.screenshot()
+        Thread.sleep(forTimeInterval: 0.5)
+        try XCUIScreen.main.screenshot().pngRepresentation.write(to: url)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path), path)
     }
 
     private func capture(_ app: XCUIApplication, at path: String) throws {
@@ -1302,6 +1676,43 @@ final class MealCaptureSmokeTests: XCTestCase {
         XCTAssertTrue(navigationBar.buttons["Cancel"].waitForExistence(timeout: 3))
         XCTAssertTrue(navigationBar.staticTexts["Review Estimate"].waitForExistence(timeout: 3))
         Thread.sleep(forTimeInterval: 0.5)
+    }
+
+    private func assertFullyVisibleForCapture(
+        _ element: XCUIElement,
+        identifier: String,
+        in app: XCUIApplication
+    ) {
+        XCTAssertTrue(element.waitForExistence(timeout: 3), identifier)
+        let navigationBar = app.navigationBars["Edit Meal Values"]
+        let topInset = navigationBar.exists ? navigationBar.frame.maxY + 8 : app.frame.minY + 24
+        let visibleFrame = CGRect(
+            x: app.frame.minX,
+            y: topInset,
+            width: app.frame.width,
+            height: max(0, app.frame.maxY - 24 - topInset)
+        )
+
+        let form = app.collectionViews.firstMatch
+        for _ in 0..<8 {
+            guard element.exists, !element.frame.isEmpty else { break }
+            if visibleFrame.contains(element.frame) { return }
+            if element.frame.maxY > visibleFrame.maxY {
+                form.exists
+                    ? form.swipeUp(velocity: .slow)
+                    : app.swipeUp(velocity: .slow)
+            } else if element.frame.minY < visibleFrame.minY {
+                form.exists
+                    ? form.swipeDown(velocity: .slow)
+                    : app.swipeDown(velocity: .slow)
+            } else {
+                break
+            }
+        }
+        XCTAssertTrue(
+            visibleFrame.contains(element.frame),
+            "\(identifier) frame \(element.frame) is not fully inside \(visibleFrame)"
+        )
     }
 
     private func element(label: String, in app: XCUIApplication) -> XCUIElement {

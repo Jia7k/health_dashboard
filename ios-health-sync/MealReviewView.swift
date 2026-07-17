@@ -66,10 +66,12 @@ struct MealReviewView: View {
                         itemsBand.id("mealReview.items.anchor")
                         if review.estimate.clarification != nil { clarificationBand }
                         contextBand
+                        if dynamicTypeSize.isAccessibilitySize { confirmationSupportBand }
                         secondaryActionsBand
                     }
                     .padding(.bottom, 16)
                 }
+                .accessibilityIdentifier("mealReview.scroll")
                 .background(Color(uiColor: .systemBackground))
                 .onChange(of: reviewScrollTarget) { _, target in
                     guard let target else { return }
@@ -212,32 +214,48 @@ struct MealReviewView: View {
 
     private var photoSummaryBand: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 14) {
-                sanitizedThumbnail
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(review.estimate.mealName)
-                        .font(.title3.bold())
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("mealReview.summary.name")
-                    Text(mealTimestamp.formatted(date: .abbreviated, time: .shortened))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("mealReview.summary.timestamp")
-                    Text("Editable estimate")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.mint)
-                    Text("Estimated \(review.estimate.confidence.rawValue.capitalized) confidence")
-                        .font(.subheadline)
-                        .foregroundStyle(.yellow)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+            photoSummaryContent
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .background(Color(uiColor: .secondarySystemBackground))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("mealReview.photoSummary")
+    }
+
+    @ViewBuilder
+    private var photoSummaryContent: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 14) {
+                sanitizedThumbnail
+                photoSummaryMetadata
+            }
+        } else {
+            HStack(alignment: .top, spacing: 14) {
+                sanitizedThumbnail
+                photoSummaryMetadata
+            }
+        }
+    }
+
+    private var photoSummaryMetadata: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(review.estimate.mealName)
+                .font(.title3.bold())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("mealReview.summary.name")
+            Text(mealTimestamp.formatted(date: .abbreviated, time: .shortened))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("mealReview.summary.timestamp")
+            Text("Editable estimate")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.mint)
+            Text("Estimated \(review.estimate.confidence.rawValue.capitalized) confidence")
+                .font(.subheadline)
+                .foregroundStyle(.yellow)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     @ViewBuilder
@@ -370,34 +388,7 @@ struct MealReviewView: View {
 
     private func itemRow(_ item: EstimatedMealItem, index: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.name)
-                        .font(.body.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(item.portionDescription)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 8)
-                Button {
-                    editingItem = MealItemEditRequest(index: index, item: item)
-                } label: {
-                    Image(systemName: "pencil").frame(width: 44, height: 44)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityLabel("Edit estimated item \(item.name)")
-                .accessibilityIdentifier("mealReview.item.\(index).edit")
-                Button {
-                    removeEstimatedItem(at: index)
-                } label: {
-                    Image(systemName: "trash").frame(width: 44, height: 44)
-                }
-                .buttonStyle(.bordered)
-                .disabled(review.estimate.items.count <= 1)
-                .accessibilityLabel("Remove estimated item \(item.name)")
-                .accessibilityIdentifier("mealReview.item.\(index).remove")
-            }
+            itemHeader(item, index: index)
             Text(
                 "\(item.nutrition.caloriesBest) kcal estimated; "
                     + "\(item.nutrition.caloriesLower)-\(item.nutrition.caloriesUpper) range"
@@ -420,6 +411,61 @@ struct MealReviewView: View {
         .padding(.vertical, 10)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("mealReview.item.\(index).row")
+    }
+
+    @ViewBuilder
+    private func itemHeader(_ item: EstimatedMealItem, index: Int) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 8) {
+                itemIdentity(item)
+                HStack(spacing: 12) {
+                    Spacer(minLength: 0)
+                    editItemButton(item, index: index)
+                    removeItemButton(item, index: index)
+                }
+            }
+        } else {
+            HStack(alignment: .top, spacing: 12) {
+                itemIdentity(item)
+                Spacer(minLength: 8)
+                editItemButton(item, index: index)
+                removeItemButton(item, index: index)
+            }
+        }
+    }
+
+    private func itemIdentity(_ item: EstimatedMealItem) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(item.name)
+                .font(.body.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            Text(item.portionDescription)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func editItemButton(_ item: EstimatedMealItem, index: Int) -> some View {
+        Button {
+            editingItem = MealItemEditRequest(index: index, item: item)
+        } label: {
+            Image(systemName: "pencil").frame(width: 44, height: 44)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel("Edit estimated item \(item.name)")
+        .accessibilityIdentifier("mealReview.item.\(index).edit")
+    }
+
+    private func removeItemButton(_ item: EstimatedMealItem, index: Int) -> some View {
+        Button {
+            removeEstimatedItem(at: index)
+        } label: {
+            Image(systemName: "trash").frame(width: 44, height: 44)
+        }
+        .buttonStyle(.bordered)
+        .disabled(review.estimate.items.count <= 1)
+        .accessibilityLabel("Remove estimated item \(item.name)")
+        .accessibilityIdentifier("mealReview.item.\(index).remove")
     }
 
     private var clarificationBand: some View {
@@ -564,18 +610,33 @@ struct MealReviewView: View {
             .tint(.mint)
             .foregroundStyle(.black)
             .disabled(validationMessage != nil)
+            .accessibilityHint("Saves locally first. Health sync may complete later.")
             .accessibilityIdentifier("mealReview.confirm")
 
-            Text("Saves locally first. Health sync may complete later.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .multilineTextAlignment(.center)
+            if !dynamicTypeSize.isAccessibilitySize {
+                confirmationSupportingText
+            }
         }
         .padding(.horizontal, 16)
         .padding(.top, 10)
         .padding(.bottom, 8)
         .background(.bar)
+    }
+
+    private var confirmationSupportBand: some View {
+        confirmationSupportingText
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(Color(uiColor: .secondarySystemBackground))
+    }
+
+    private var confirmationSupportingText: some View {
+        Text("Saves locally first. Health sync may complete later.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .multilineTextAlignment(.center)
+            .accessibilityIdentifier("mealReview.confirm.support")
     }
 
     private var mealNameError: String? {

@@ -74,6 +74,12 @@ Fixture launches use in-memory storage and cache, so they cannot read or modify 
 
 Manual entry requires a name and a whole-number Best value from **1 through 10,000 kcal**. Lower and Upper are whole numbers of zero or more and must satisfy `Lower <= Best <= Upper`. They are uncertainty bounds, not extra calories; a manual Upper of **12,000** is accepted. Protein, carbohydrates, total fat, and fibre are each finite values from **0 through 1,000 g**; blank macro fields mean zero. Daily Fuel sums confirmed local ranges and macros, while pending drafts and deleted meals do not count.
 
+### AI estimate and reviewed meal totals
+
+The model result remains item-reconciled: its meal total is always the sum of its detected items. The review screen can store a separate local total when the user edits calories or macros. The app labels that difference, keeps item values unchanged, and offers **Use item sum**. Only the reviewed aggregate is used for the confirmed local meal, Fuel, and later HealthKit reconciliation.
+
+Older pending drafts remain readable because the reviewed state is versioned inside the existing local estimate payload. No photo or reviewed estimate is uploaded again merely because a local value was edited.
+
 Meal dates are ordinary local Gregorian calendar dates. Dietary Health queries use the complete local-day interval, including 23/25-hour daylight-saving days and local days whose first instant is after midnight. Nutrition never uses the sleep analysis 08:00 shift.
 
 The optional Fuel target is entered only by the user and persists locally. Blank/Clear means no goal; otherwise it must be a whole number from **500 through 10,000 kcal**. The app never infers a recommendation from age, activity, weight, heart data, or any other profile or Health value.
