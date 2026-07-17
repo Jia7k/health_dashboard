@@ -1153,7 +1153,10 @@ final class MealCaptureSmokeTests: XCTestCase {
         if field.elementType == .textView,
            let current = field.value as? String {
             field.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.85)).tap()
-            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+            // XCUITest text-view replacement has occasionally left the first
+            // character after deleting exactly current.count characters. One
+            // extra delete is harmless once the caret reaches the beginning.
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count + 1))
         } else if let current = field.value as? String {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
         }
